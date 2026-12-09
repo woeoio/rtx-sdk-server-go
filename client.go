@@ -7,9 +7,16 @@ import (
 	"sync"
 
 	"github.com/woeoio/rtx-sdk-server-go/app"
+	"github.com/woeoio/rtx-sdk-server-go/auth"
 	"github.com/woeoio/rtx-sdk-server-go/core"
+	"github.com/woeoio/rtx-sdk-server-go/data"
+	"github.com/woeoio/rtx-sdk-server-go/filemon"
 	"github.com/woeoio/rtx-sdk-server-go/install"
+	"github.com/woeoio/rtx-sdk-server-go/org"
+	"github.com/woeoio/rtx-sdk-server-go/right"
 	"github.com/woeoio/rtx-sdk-server-go/root"
+	"github.com/woeoio/rtx-sdk-server-go/sms"
+	"github.com/woeoio/rtx-sdk-server-go/state"
 )
 
 // Client 是库的顶层门面，代表一次到 RTX Server 的连接。
@@ -25,6 +32,14 @@ type Client struct {
 	mu         sync.Mutex
 	appObj     app.App
 	rootObj    root.Root
+	smsObj     sms.Sms
+	authObj    auth.Auth
+	stateObj   state.State
+	orgObj     org.Org
+	rightObj   right.Right
+	dataObj    data.Data
+	collObj    data.Collection
+	monObj     filemon.Monitor
 	installDir string
 }
 
@@ -172,4 +187,112 @@ func (c *Client) InstallDir() (string, error) {
 		c.installDir = dir
 	}
 	return c.installDir, nil
+}
+
+// 以下对象域入口会在 STA 线程创建对应 COM 对象，因此请在 Run 已启动后调用。
+// 每个对象按类型缓存，重复调用返回同一实例。
+
+func (c *Client) Sms() (sms.Sms, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.smsObj == nil {
+		v, err := sms.New(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.smsObj = v
+	}
+	return c.smsObj, nil
+}
+
+func (c *Client) Auth() (auth.Auth, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.authObj == nil {
+		v, err := auth.New(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.authObj = v
+	}
+	return c.authObj, nil
+}
+
+func (c *Client) State() (state.State, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stateObj == nil {
+		v, err := state.New(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.stateObj = v
+	}
+	return c.stateObj, nil
+}
+
+func (c *Client) Org() (org.Org, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.orgObj == nil {
+		v, err := org.New(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.orgObj = v
+	}
+	return c.orgObj, nil
+}
+
+func (c *Client) Right() (right.Right, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rightObj == nil {
+		v, err := right.New(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.rightObj = v
+	}
+	return c.rightObj, nil
+}
+
+func (c *Client) Data() (data.Data, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dataObj == nil {
+		v, err := data.New(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.dataObj = v
+	}
+	return c.dataObj, nil
+}
+
+func (c *Client) Collection() (data.Collection, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.collObj == nil {
+		v, err := data.NewCollection(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.collObj = v
+	}
+	return c.collObj, nil
+}
+
+// FileMonitor 返回官方文件监控对象（可选/回退通道）；主力文件获取请用 filefetch。
+func (c *Client) FileMonitor() (filemon.Monitor, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.monObj == nil {
+		v, err := filemon.New(c.session)
+		if err != nil {
+			return nil, err
+		}
+		c.monObj = v
+	}
+	return c.monObj, nil
 }

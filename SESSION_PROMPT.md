@@ -19,15 +19,16 @@
 ## 必读文件（按顺序，开始前全部读完）
 
 1. `D:/code/rtx/rtx-sdk-server-go/README.md` —— 库定位、分层、目录职责、硬约束
-2. `D:/code/rtx/rtx-sdk-server-go/docs/01-架构与边界.md` —— **最重要**：分层决策、SDK 接入 8 条硬约束、
-   文件获取路径的全部真机结论、待 spike 点
-3. `D:/code/rtx/rtx-sdk-server-go/docs/02-SDK对象映射表.md` —— 17 个 SDK 接口 → Go 包、已确认常量
-4. `D:/code/rtx/rtx-sdk-server-go/docs/03-消费者集成指南.md` —— 三类消费者 + 文末 TODO 清单（实现顺序依据）
-5. `D:/code/go/go-com/README.md` —— go-com 能力边界、STA 消息泵判定表、事件发现机制
-6. `D:/code/rtx/rtx-connector-sample/` —— **实现的直接参照**：
+2. `D:/code/rtx/rtx-sdk-server-go/docs/01-架构与边界.md` —— **最重要**：分层决策、SDK 接入 8 条硬约束
+3. **`D:/code/rtx/rtx-sdk-server-go/docs/04-文件获取-物理复制定型方案.md`** —— 文件获取主题真相源：
+   双通道决策、HTTP 方案废弃归因、真机落盘证据、注册表挖据、字段对比、可执行方案、待确认项
+4. `D:/code/rtx/rtx-sdk-server-go/docs/02-SDK对象映射表.md` —— 17 个 SDK 接口 → Go 包、已确认常量
+5. `D:/code/rtx/rtx-sdk-server-go/docs/03-消费者集成指南.md` —— 三类消费者 + 文末 TODO 清单（实现顺序依据）
+6. `D:/code/go/go-com/README.md` —— go-com 能力边界、STA 消息泵判定表、事件发现机制
+7. `D:/code/rtx/rtx-connector-sample/` —— **实现的直接参照**：
    `connector.go`（生命周期/重连/STA 解析）、`message.go`（属性读取/Text 提取）、
    `errors.go`（错误码与 HRESULT 解析）、`config.go`（配置）
-7. `D:/code/rtx/RTX-SDK-注册与重连避坑.md` —— SDK 硬约束原文
+8. `D:/code/rtx/RTX-SDK-注册与重连避坑.md` —— SDK 硬约束原文
 
 ## 项目目标与边界
 
