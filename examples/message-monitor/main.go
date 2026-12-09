@@ -36,13 +36,14 @@ func main() {
 	monitor.OnMessage(func(ctx context.Context, m *model.Message) {
 		log.Printf("recv key=%s sender=%s text=%s attachments=%d", m.Key, m.Sender, m.Text, len(m.Attachments))
 		for _, att := range m.Attachments {
-			local, md5hex, err := fetcher.Fetch(att, "")
+			res, err := fetcher.Fetch(att, "")
 			if err != nil {
 				// 生产项目可在此回退 filemon.DownloadFile（需与 RTX 同机）。
 				log.Printf("fetch attachment %s: %v", att.FID, err)
 				continue
 			}
-			log.Printf("attachment %s -> %s md5=%s", att.FID, local, md5hex)
+			// res 自包含 FID/路径/MD5/磁盘命中提示，worker 可直接按 res.FID 批量回写。
+			log.Printf("attachment %s -> %s md5=%s existed=%t", res.FID, res.LocalPath, res.MD5, res.ExistedOnDisk)
 		}
 	})
 

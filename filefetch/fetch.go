@@ -15,18 +15,28 @@ import (
 	"github.com/woeoio/rtx-sdk-server-go/model"
 )
 
+// Result 是自包含的文件获取结果：消费者拿到即可回写，无需额外携带输入附件。
+// 字段语义与定型文档见 docs/04 §3.3 / §6。
+type Result struct {
+	FID           string // 回显输入附件的 FID；文件与消息记录是多对多，回写靠它批量定位
+	LocalPath     string // 落地路径（FetchTo 时为 destPath）
+	MD5           string // 自算内容摘要，文件去重键 / 落盘命名依据
+	ExistedOnDisk bool   // 落盘前目标已存在且大小吻合；FetchTo 恒 false（它不判重）
+}
+
 // Fetcher 是主力文件获取对象：输入消息附件（含 FID），输出复制到本地的可用文件。
 //
 // 定位：与 filemon.Monitor 平行的另一套文件获取通道，由消费者按需选择；
 // 本包不持有 COM 会话、不占用 SDK 文件监控独占对象。
 type Fetcher interface {
 	// Fetch 根据附件 FID 定位 RTX 服务端物理文件并复制到 destDir。
-	// 返回落盘路径与文件 MD5（自算，因 RTXCData 的 Hash 实测不可用于校验）。
+	// 返回自包含的 Result（FID / 落盘路径 / 自算 MD5 / 磁盘命中提示）。
 	// 物理文件不存在/不可读时返回错误，调用方可回退 filemon.DownloadFile。
-	Fetch(a model.Attachment, destDir string) (localPath string, md5hex string, err error)
+	Fetch(a model.Attachment, destDir string) (Result, error)
 
 	// FetchTo 复制到指定完整路径（destPath），用于自定义落盘命名/分目录策略。
-	FetchTo(a model.Attachment, destPath string) (md5hex string, err error)
+	// 不做判重，Result.ExistedOnDisk 恒 false。
+	FetchTo(a model.Attachment, destPath string) (Result, error)
 }
 
 // Config 是 Fetcher 的配置。
@@ -83,10 +93,10 @@ func New(cfg Config) (Fetcher, error) {
 //
 // 定型流程（见 docs/04 §5.3）：**先读源算 MD5 → 拼目标路径 → 落盘前判重 → 未命中才复制**。
 // 目标文件名就是 MD5，必须先拿到它才能判重——这是"先算 MD5"而非"边复制边算"的根本原因。
-func (f *fetcher) Fetch(a model.Attachment, destDir string) (string, string, error) {
+func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 	src := install.AttachmentPath(f.installDir, a.FID)
 	if src == "" {
-		return "", "", fmt.Errorf("filefetch: 非法 FID %q", a.FID)
+		return Result{}, fmt.Errorf("filefetch: 非法 FID %q", a.FID)
 	}
 	dest := destDir
 	if strings.TrimSpace(dest) == "" {
@@ -97,7 +107,7 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (string, string, err
 	//    但它让"重复文件"能跳过整个写盘动作。
 	sum, err := fileMD5(src)
 	if err != nil {
-		return "", "", err
+		return Result{}, err
 	}
 
 	// 2. 用 MD5 拼出最终目标路径（内容寻址：同一内容必然同一路径）
@@ -115,35 +125,35 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (string, string, err
 	//    大小不符视为半截/损坏文件，落入下方覆盖流程。
 	if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
 		if a.Size <= 0 || info.Size() == a.Size {
-			return local, sum, nil
+			return Result{FID: a.FID, LocalPath: local, MD5: sum, ExistedOnDisk: true}, nil
 		}
 	}
 
 	// 4. 未命中：原子复制到目标（目标目录内 .part → rename，避免半截文件）
 	if err := copyAtomic(src, local); err != nil {
-		return "", "", err
+		return Result{}, err
 	}
-	return local, sum, nil
+	return Result{FID: a.FID, LocalPath: local, MD5: sum}, nil
 }
 
 // FetchTo 复制到调用方指定的完整路径（自定义命名/分目录）。
 // 目标路径不是 MD5 命名的，"同名即同内容"前提不成立，故这里不做判重，直接原子覆盖。
-func (f *fetcher) FetchTo(a model.Attachment, destPath string) (string, error) {
+func (f *fetcher) FetchTo(a model.Attachment, destPath string) (Result, error) {
 	src := install.AttachmentPath(f.installDir, a.FID)
 	if src == "" {
-		return "", fmt.Errorf("filefetch: 非法 FID %q", a.FID)
+		return Result{}, fmt.Errorf("filefetch: 非法 FID %q", a.FID)
 	}
 	if strings.TrimSpace(destPath) == "" {
-		return "", fmt.Errorf("filefetch: destPath 不能为空")
+		return Result{}, fmt.Errorf("filefetch: destPath 不能为空")
 	}
 	sum, err := fileMD5(src)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 	if err := copyAtomic(src, destPath); err != nil {
-		return "", err
+		return Result{}, err
 	}
-	return sum, nil
+	return Result{FID: a.FID, LocalPath: destPath, MD5: sum}, nil
 }
 
 // fileMD5 流式读取源文件计算 MD5，只读不写盘。

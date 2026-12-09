@@ -37,26 +37,35 @@ func TestFetchAndFetchTo(t *testing.T) {
 	}
 	att := model.Attachment{FID: testFID, Name: "hello.txt"}
 
-	local, sum, err := f.Fetch(att, "")
+	res, err := f.Fetch(att, "")
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	if sum != helloMD5 {
-		t.Fatalf("MD5 = %s, want %s", sum, helloMD5)
+	if res.FID != testFID {
+		t.Fatalf("FID = %q, want %q", res.FID, testFID)
 	}
-	want := filepath.Join(dest, sum[:2], sum+".txt")
-	if local != want {
-		t.Fatalf("local = %q, want %q", local, want)
+	if res.ExistedOnDisk {
+		t.Fatal("首次 Fetch 不应命中磁盘")
 	}
-	data, err := os.ReadFile(local)
+	if res.MD5 != helloMD5 {
+		t.Fatalf("MD5 = %s, want %s", res.MD5, helloMD5)
+	}
+	want := filepath.Join(dest, res.MD5[:2], res.MD5+".txt")
+	if res.LocalPath != want {
+		t.Fatalf("local = %q, want %q", res.LocalPath, want)
+	}
+	data, err := os.ReadFile(res.LocalPath)
 	if err != nil || string(data) != "hello" {
 		t.Fatalf("落盘内容 = %q, err = %v", data, err)
 	}
 
 	to := filepath.Join(t.TempDir(), "sub", "custom.dat")
-	sum2, err := f.FetchTo(att, to)
-	if err != nil || sum2 != helloMD5 {
-		t.Fatalf("FetchTo: sum=%s err=%v", sum2, err)
+	res2, err := f.FetchTo(att, to)
+	if err != nil {
+		t.Fatalf("FetchTo: %v", err)
+	}
+	if res2.FID != testFID || res2.LocalPath != to || res2.MD5 != helloMD5 || res2.ExistedOnDisk {
+		t.Fatalf("FetchTo 结果不符: %+v", res2)
 	}
 	if data, err := os.ReadFile(to); err != nil || string(data) != "hello" {
 		t.Fatalf("FetchTo 落盘内容 = %q, err = %v", data, err)
@@ -114,14 +123,17 @@ func TestFetchSkipsCopyWhenTargetExists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local, sum, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 5}, "")
+	res, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 5}, "")
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	if sum != helloMD5 || local != existing {
-		t.Fatalf("命中路径/MD5 不符: local=%q sum=%q", local, sum)
+	if res.MD5 != helloMD5 || res.LocalPath != existing {
+		t.Fatalf("命中路径/MD5 不符: local=%q MD5=%q", res.LocalPath, res.MD5)
 	}
-	data, _ := os.ReadFile(local)
+	if !res.ExistedOnDisk {
+		t.Fatal("命中已有文件应置 ExistedOnDisk=true")
+	}
+	data, _ := os.ReadFile(res.LocalPath)
 	if string(data) != "WORLD" {
 		t.Fatalf("已存在文件被覆盖，内容=%q", data)
 	}
@@ -143,11 +155,14 @@ func TestFetchOverwritesCorruptTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	local, _, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 5}, "")
+	res, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 5}, "")
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	data, _ := os.ReadFile(local)
+	if res.ExistedOnDisk {
+		t.Fatal("损坏目标被重新复制，不应标记磁盘命中")
+	}
+	data, _ := os.ReadFile(res.LocalPath)
 	if string(data) != "hello" {
 		t.Fatalf("损坏目标未被覆盖，内容=%q", data)
 	}
@@ -158,7 +173,7 @@ func TestFetchMissingFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.Fetch(model.Attachment{FID: testFID}, ""); err == nil {
+	if _, err := f.Fetch(model.Attachment{FID: testFID}, ""); err == nil {
 		t.Fatal("物理文件不存在时应返回错误，供上层回退 filemon")
 	}
 }
