@@ -95,6 +95,64 @@ func TestNewNoConfigFailsWhenRegistryMissing(t *testing.T) {
 	}
 }
 
+func TestFetchSkipsCopyWhenTargetExists(t *testing.T) {
+	// 落盘前检测：目标已存在且大小吻合 → 直接复用，不覆盖内容（零写盘）。
+	installDir := t.TempDir()
+	setupSource(t, installDir) // 源内容是 "hello"，MD5 = helloMD5
+	dest := t.TempDir()
+
+	// 预置同 MD5 名的目标文件，内容与源不同但大小相同（5 字节）→ 应被复用、不被覆盖
+	existing := filepath.Join(dest, helloMD5[:2], helloMD5+".txt")
+	if err := os.MkdirAll(filepath.Dir(existing), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("WORLD"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := New(Config{InstallDir: installDir, DestDir: dest, ShardByMD5: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, sum, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 5}, "")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if sum != helloMD5 || local != existing {
+		t.Fatalf("命中路径/MD5 不符: local=%q sum=%q", local, sum)
+	}
+	data, _ := os.ReadFile(local)
+	if string(data) != "WORLD" {
+		t.Fatalf("已存在文件被覆盖，内容=%q", data)
+	}
+}
+
+func TestFetchOverwritesCorruptTarget(t *testing.T) {
+	// 目标存在但大小与 FileSize 不符 → 视为半截文件，重新复制覆盖。
+	installDir := t.TempDir()
+	setupSource(t, installDir)
+	dest := t.TempDir()
+	existing := filepath.Join(dest, helloMD5[:2], helloMD5+".txt")
+	if err := os.MkdirAll(filepath.Dir(existing), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("X"), 0644); err != nil { // 大小 1 ≠ 5
+		t.Fatal(err)
+	}
+	f, err := New(Config{InstallDir: installDir, DestDir: dest, ShardByMD5: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, _, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 5}, "")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	data, _ := os.ReadFile(local)
+	if string(data) != "hello" {
+		t.Fatalf("损坏目标未被覆盖，内容=%q", data)
+	}
+}
+
 func TestFetchMissingFile(t *testing.T) {
 	f, err := New(Config{InstallDir: t.TempDir(), DestDir: t.TempDir()})
 	if err != nil {

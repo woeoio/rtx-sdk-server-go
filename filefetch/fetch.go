@@ -80,6 +80,9 @@ func New(cfg Config) (Fetcher, error) {
 }
 
 // Fetch 从安装目录复制附件到 destDir；destDir 为空则用 Config.DestDir。
+//
+// 定型流程（见 docs/04 §5.3）：**先读源算 MD5 → 拼目标路径 → 落盘前判重 → 未命中才复制**。
+// 目标文件名就是 MD5，必须先拿到它才能判重——这是"先算 MD5"而非"边复制边算"的根本原因。
 func (f *fetcher) Fetch(a model.Attachment, destDir string) (string, string, error) {
 	src := install.AttachmentPath(f.installDir, a.FID)
 	if src == "" {
@@ -89,31 +92,42 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (string, string, err
 	if strings.TrimSpace(dest) == "" {
 		dest = f.destDir
 	}
-	tmp, sum, err := copyToTemp(src, dest)
+
+	// 1. 先读源算 MD5（只读不写盘）。这一步本身就是一次完整读——判重的必要代价，
+	//    但它让"重复文件"能跳过整个写盘动作。
+	sum, err := fileMD5(src)
 	if err != nil {
 		return "", "", err
 	}
-	defer func() { _ = os.Remove(tmp) }()
 
-	outDir := dest
-	if f.shard {
-		outDir = filepath.Join(dest, sum[:2])
-		if err := os.MkdirAll(outDir, 0755); err != nil {
-			return "", "", err
-		}
-	}
+	// 2. 用 MD5 拼出最终目标路径（内容寻址：同一内容必然同一路径）
 	ext := filepath.Ext(a.Name)
 	if ext == "" {
 		ext = ".dat"
 	}
+	outDir := dest
+	if f.shard {
+		outDir = filepath.Join(dest, sum[:2])
+	}
 	local := filepath.Join(outDir, sum+ext)
-	if err := os.Rename(tmp, local); err != nil {
+
+	// 3. 落盘前检测：目标已存在且大小吻合 → 命中，直接返回，零写盘。
+	//    大小不符视为半截/损坏文件，落入下方覆盖流程。
+	if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
+		if a.Size <= 0 || info.Size() == a.Size {
+			return local, sum, nil
+		}
+	}
+
+	// 4. 未命中：原子复制到目标（目标目录内 .part → rename，避免半截文件）
+	if err := copyAtomic(src, local); err != nil {
 		return "", "", err
 	}
 	return local, sum, nil
 }
 
-// FetchTo 复制到调用方指定的完整路径。
+// FetchTo 复制到调用方指定的完整路径（自定义命名/分目录）。
+// 目标路径不是 MD5 命名的，"同名即同内容"前提不成立，故这里不做判重，直接原子覆盖。
 func (f *fetcher) FetchTo(a model.Attachment, destPath string) (string, error) {
 	src := install.AttachmentPath(f.installDir, a.FID)
 	if src == "" {
@@ -122,44 +136,59 @@ func (f *fetcher) FetchTo(a model.Attachment, destPath string) (string, error) {
 	if strings.TrimSpace(destPath) == "" {
 		return "", fmt.Errorf("filefetch: destPath 不能为空")
 	}
-	tmp, sum, err := copyToTemp(src, filepath.Dir(destPath))
+	sum, err := fileMD5(src)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = os.Remove(tmp) }()
-	if err := os.Rename(tmp, destPath); err != nil {
+	if err := copyAtomic(src, destPath); err != nil {
 		return "", err
 	}
 	return sum, nil
 }
 
-// copyToTemp 流式复制物理文件到目标目录下的临时文件并计算 MD5。
-// 先写临时文件再改名，避免消费者读到半截文件。
-func copyToTemp(src, dir string) (tmpPath, sum string, err error) {
+// fileMD5 流式读取源文件计算 MD5，只读不写盘。
+// 独立出来是为了在"复制之前"就拿到 MD5——目标文件名与判重都依赖它。
+func fileMD5(path string) (string, error) {
+	in, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("filefetch: 打开物理文件失败（可回退 filemon.DownloadFile）: %w", err)
+	}
+	defer in.Close()
+	return SumMD5(in)
+}
+
+// copyAtomic 流式复制 src 到 dst：先写 dst 同目录的 .part 临时文件再 rename。
+// rename 在同一文件系统内是原子的，消费者不会读到半截文件。
+// 注意这里不再"边复制边算 MD5"——MD5 已在 fileMD5 阶段独立算出。
+func copyAtomic(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
-		return "", "", fmt.Errorf("filefetch: 打开物理文件失败（可回退 filemon.DownloadFile）: %w", err)
+		return fmt.Errorf("filefetch: 打开物理文件失败（可回退 filemon.DownloadFile）: %w", err)
 	}
 	defer in.Close()
 
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", "", err
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".filefetch-*.part")
+	tmp := dst + ".part"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
-		return "", "", err
+		return err
 	}
-	h := md5.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), in); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return "", "", err
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
 	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return "", "", err
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
-	return tmp.Name(), hex.EncodeToString(h.Sum(nil)), nil
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // LocalPath 计算某 FID 在 RTX 服务端的物理路径（{installDir}\Files\Common\{fid[:2]}\{fid}.dat）。

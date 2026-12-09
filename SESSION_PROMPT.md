@@ -71,7 +71,7 @@
 3. **root 对象**：工厂方法与全局方法。
 4. **filefetch 主力通道**：`filefetch.New/Fetch/FetchTo` + `install.Detect` 联动，跑通"给一个消息附件能复制到本地并算 MD5"。
    注意 `New` 已是三层 fail-fast（显式 InstallDir → 注册表 → `ErrInstallDirNotFound` 拒绝启动，无默认回退）；
-   `Fetch` 的**落盘前检测**（先算 MD5 → 目的目录命中则跳过复制，见 docs/04 §5.3）尚未实现，按文档补。
+   `Fetch` 的**落盘前检测**已实现（`fileMD5` 先算 → 命中零写盘 → 未命中 `copyAtomic`，见 docs/04 §5.3/5.4）。
 5. **其余对象域**（sms/auth/state/org/right/data/filemon）：对照 `docs/02` 的方法清单逐方法补。
 6. **examples**：把两个骨架补成可运行示例。
 
