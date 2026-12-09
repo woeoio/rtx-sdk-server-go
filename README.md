@@ -75,7 +75,7 @@
 | `data/` | `IRTXSAPIData` / `DataCollection`：通用数据容器 |
 | `model/` | 纯数据结构（Message / Attachment / User / Dept ...），无 COM 依赖 |
 | `xml/` | RTXCData 及各 XML 字串（`xml_*.md`）解析 |
-| `install/` | 注册表探测 RTX 服务端安装目录：`HKLM\SOFTWARE\Tencent\RTXServer\INSTALLDIR` |
+| `install/` | 注册表探测 RTX 服务端安装目录：`HKLM\SOFTWARE\Tencent\RTXServer\INSTALLDIR`；找不到返回 `ErrInstallDirNotFound`（无默认路径回退，调用方拒绝启动）|
 | `examples/` | 消息监控、SDK 接口服务器的最小示例骨架 |
 | `docs/` | 架构与边界、SDK 对象映射表、消费者集成指南 |
 

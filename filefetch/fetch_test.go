@@ -1,10 +1,12 @@
 package filefetch
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/woeoio/rtx-sdk-server-go/install"
 	"github.com/woeoio/rtx-sdk-server-go/model"
 )
 
@@ -64,6 +66,32 @@ func TestFetchAndFetchTo(t *testing.T) {
 func TestNewRejectsEmptyDestDir(t *testing.T) {
 	if _, err := New(Config{}); err == nil {
 		t.Fatal("空 DestDir 应返回错误")
+	}
+}
+
+func TestNewRejectsMissingInstallDir(t *testing.T) {
+	// 显式配置一个不存在的目录：应在 New 阶段就失败（启动期暴露），
+	// 不要拖到 Fetch 时才发现每次复制都失败。
+	missing := filepath.Join(t.TempDir(), "no-such-dir")
+	if _, err := New(Config{InstallDir: missing, DestDir: t.TempDir()}); err == nil {
+		t.Fatal("InstallDir 目录不存在时应返回错误")
+	}
+}
+
+func TestNewNoConfigFailsWhenRegistryMissing(t *testing.T) {
+	// 未显式配置、且本机注册表无 RTX Server 时：New 必须返回 ErrInstallDirNotFound，
+	// 供上层拒绝启动（而非静默用默认路径蒙混过关）。
+	// 若开发机恰好装了 RTX Server 且注册表有值，则跳过此断言。
+	_, regErr := install.Detect()
+	if regErr == nil {
+		t.Skip("本机注册表存在 RTX Server 安装目录，跳过未配置场景")
+	}
+	if !errors.Is(regErr, install.ErrInstallDirNotFound) {
+		t.Fatalf("Detect 返回非预期错误: %v", regErr)
+	}
+	_, err := New(Config{DestDir: t.TempDir()})
+	if !errors.Is(err, install.ErrInstallDirNotFound) {
+		t.Fatalf("未配置且注册表缺失时应返回 ErrInstallDirNotFound，得到: %v", err)
 	}
 }
 

@@ -47,7 +47,9 @@ type Client struct {
 type Config struct {
 	core.Config
 
-	// InstallDir RTX 服务端安装目录。留空则由 install.Detect() 自动探测。
+	// InstallDir RTX 服务端安装目录，**可选**：
+	// 显式指定优先；留空则由 install.Detect() 读注册表；都没有则探测返回
+	// install.ErrInstallDirNotFound——文件获取场景应据此拒绝启动，不静默回退默认路径。
 	// 用于"从物理目录复制附件"路径；不影响消息监控主链路。
 	InstallDir string
 

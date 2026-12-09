@@ -31,11 +31,14 @@ type Fetcher interface {
 
 // Config 是 Fetcher 的配置。
 type Config struct {
-	// InstallDir 是 RTX Server 安装目录。留空则启动时用 install.Detect() 自动探测。
-	// 自动探测优先级见 install 包；显式指定仅作回退/覆盖。
+	// InstallDir 是 RTX Server 安装目录，**可选**：
+	//   1. 显式指定 → 优先使用它（适合 RTX 装在非默认路径、或跨机 UNC 共享场景）；
+	//   2. 留空 → 用 install.Detect() 读注册表（服务端 RTXServer\INSTALLDIR）；
+	//   3. 两者都没有 → New 返回错误，调用方应拒绝启动服务。
+	// 注意： Detect 找不到时不会回退默认路径（避免用错路径掩盖故障）。
 	InstallDir string
 
-	// DestDir 是复制落盘根目录。必填（空则 Fetch 返回错误）。
+	// DestDir 是复制落盘根目录。必填（空则 New 返回错误）。
 	DestDir string
 
 	// ShardByMD5 为 true 时按 md5 前 2 位分目录落盘（默认推荐，便于去重）。
@@ -48,8 +51,15 @@ type fetcher struct {
 	shard      bool
 }
 
-// New 创建主力文件获取对象。install.Detect 按设计总有回退值（注册表缺失也返回默认路径），
-// 因此这里只把真正的错误（例如显式目录非法）透出。
+// New 创建主力文件获取对象。
+//
+// 安装目录按三层决策（fail-fast，见 Config.InstallDir）：
+//  1. cfg.InstallDir 显式配置 → 优先；
+//  2. 留空 → install.Detect() 读注册表；
+//  3. 注册表也找不到 → 返回错误，**调用方应据此拒绝启动服务**。
+//
+// 确定路径后校验目录存在——配置写错（含 UNC 共享未挂载）在启动期就暴露，
+// 不要等到运行时每次复制才失败。
 func New(cfg Config) (Fetcher, error) {
 	dest := strings.TrimSpace(cfg.DestDir)
 	if dest == "" {
@@ -59,9 +69,12 @@ func New(cfg Config) (Fetcher, error) {
 	if dir == "" {
 		detected, err := install.Detect()
 		if err != nil {
-			return nil, fmt.Errorf("filefetch: 探测安装目录失败: %w", err)
+			return nil, fmt.Errorf("filefetch: 无法确定 RTX 安装目录（请显式配置 InstallDir，否则拒绝启动服务）: %w", err)
 		}
 		dir = detected
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("filefetch: RTX 安装目录 %q 不存在或不可访问（请检查 InstallDir / 共享挂载，否则拒绝启动服务）", dir)
 	}
 	return &fetcher{installDir: dir, destDir: dest, shard: cfg.ShardByMD5}, nil
 }
