@@ -1,22 +1,225 @@
 package xml
 
-import "github.com/woeoio/rtx-sdk-server-go/model"
+import (
+	stdxml "encoding/xml"
+	"errors"
+	"fmt"
+	"html"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/woeoio/rtx-sdk-server-go/model"
+)
 
 // ParseMessageContent 解析 IRTXSAPIMessage.Content（完整 RTXCData XML）为领域消息。
 //
 // 分层要点：Key / Title / Mode / 正文 / 附件都在这里解析，不在 SDK 接入层。
-// 因为每个应用的 Content 结构可能不同，解析是业务扩展点——上层可自行扩展或继承本函数。
+// 因为每个应用的 Content 结构可能不同，解析是业务扩展点——上层可自行扩展或替换本函数。
 //
-// TODO(实现期):
-//   - 用 encoding/xml 解析外层 RTXCData 的 <Item Key=...> 列表；
-//   - Content Item 内部是转义的 RTXMsg XML，需 html.UnescapeString 后二次解析 <Txt>/<File>/<Img>；
-//   - 注意 GB2312 编码（官方 XML 声明 encoding="GB2312"），必要时先转 UTF-8。
+// 真机数据格式见 _RtxSDK/数据格式/IM.md：外层 RTXCData 是一组 <Item Key=...>，
+// 其中 Content 项内部是转义的 RTXMsg XML，<Txt> 是正文，<Obj> 下是 <File>/<Img>。
+// 官方 XML 声明 encoding="GB2312"，但 go-ole 已把 BSTR 转成 UTF-8，这里去掉声明后按 UTF-8 解析。
 func ParseMessageContent(content string) (*model.Message, error) {
-	panic("xml.ParseMessageContent: TODO — 实现期填充")
+	trimmed := stripXMLDecl(strings.TrimSpace(content))
+	if trimmed == "" {
+		return nil, errors.New("xml: Content 为空")
+	}
+
+	var doc rtxCDataDocument
+	if err := stdxml.Unmarshal([]byte(trimmed), &doc); err != nil {
+		return nil, fmt.Errorf("xml: 解析 RTXCData 失败: %w", err)
+	}
+	if doc.XMLName.Local != "" && doc.XMLName.Local != "RTXCData" {
+		return nil, fmt.Errorf("xml: 根节点是 %q，期望 RTXCData", doc.XMLName.Local)
+	}
+
+	items := make(map[string]string, len(doc.Items))
+	for _, item := range doc.Items {
+		items[item.Key] = strings.TrimSpace(item.Value)
+	}
+	m := &model.Message{
+		Key:       items["Key"],
+		MsgType:   items["MsgType"],
+		Title:     items["Title"],
+		Initiator: items["Initiator"],
+		Sender:    items["Sender"],
+		Receivers: splitSemiList(items["Receivers"]),
+		Content:   content, // 保留 SDK 原文，便于排查
+	}
+	m.Mode, _ = strconv.ParseInt(items["Mode"], 10, 64)
+	if sec, err := strconv.ParseInt(items["TimeSent"], 10, 64); err == nil {
+		m.TimeSent = time.Unix(sec, 0)
+	}
+
+	// encoding/xml 已把 &lt; 还原成 <；再 unescape 一次兼容双重转义的历史数据。
+	inner := html.UnescapeString(items["Content"])
+	if inner != "" {
+		var msg rtxMsgDocument
+		if err := stdxml.Unmarshal([]byte(stripXMLDecl(inner)), &msg); err == nil {
+			m.Text = msg.Content.Txt
+			for _, node := range msg.Content.Obj.Files {
+				m.Attachments = append(m.Attachments, attachmentFromNode(node, model.AttachmentFile))
+			}
+			for _, node := range msg.Content.Obj.Imgs {
+				m.Attachments = append(m.Attachments, attachmentFromNode(node, model.AttachmentImg))
+			}
+		} else {
+			// 容错：部分历史消息的 KEY 属性含未转义引号，XML 解析会失败，退到正则抽取。
+			m.Text = regexTxt.FindString(inner)
+			m.Attachments = attachmentsByRegex(inner)
+		}
+	}
+	return m, nil
 }
 
 // ParseUploadFileInfo 解析文件监控 OnFileUploaded 的 bstrUploadFileInfo 参数。
-// TODO(实现期): 解析 UploadFileInfo 属性；解析失败返回 error 而非 panic。
+// 真机样例：
+//
+//	<?xml version="1.0" encoding="GB2312"?>
+//	<UploadFileInfo FileID="..." FileKey="..." FileName="..." FileSize="1682"
+//	  FileUploadTime="1775285204" FileSender="Dong" FileReceivers="hunter" />
 func ParseUploadFileInfo(raw string) (*model.UploadedFile, error) {
-	panic("xml.ParseUploadFileInfo: TODO — 实现期填充")
+	trimmed := stripXMLDecl(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return nil, errors.New("xml: UploadFileInfo 为空")
+	}
+	var doc uploadedFileDocument
+	if err := stdxml.Unmarshal([]byte(trimmed), &doc); err != nil {
+		return nil, fmt.Errorf("xml: 解析 UploadFileInfo 失败: %w", err)
+	}
+	if doc.XMLName.Local != "" && doc.XMLName.Local != "UploadFileInfo" {
+		return nil, fmt.Errorf("xml: 根节点是 %q，期望 UploadFileInfo", doc.XMLName.Local)
+	}
+	if doc.FileID == "" {
+		return nil, errors.New("xml: UploadFileInfo 缺少 FileID")
+	}
+	f := &model.UploadedFile{
+		FileID:    doc.FileID,
+		FileKey:   doc.FileKey,
+		Name:      doc.FileName,
+		Size:      parseSize(doc.FileSize),
+		Sender:    doc.FileSender,
+		Receivers: splitSemiList(doc.FileReceivers),
+	}
+	if sec, err := strconv.ParseInt(doc.FileUploadTime, 10, 64); err == nil {
+		f.UploadTime = time.Unix(sec, 0)
+	}
+	return f, nil
+}
+
+// ---- 内部 XML 结构（只在本文件使用，不暴露到 API） ----
+
+type rtxCDataDocument struct {
+	XMLName stdxml.Name `xml:"RTXCData"`
+	Items   []struct {
+		Key   string `xml:"Key,attr"`
+		Type  string `xml:"Type,attr"`
+		Value string `xml:",chardata"`
+	} `xml:"Item"`
+}
+
+type rtxMsgDocument struct {
+	XMLName stdxml.Name `xml:"RTXMsg"`
+	Content struct {
+		Txt string `xml:"Txt"`
+		Obj struct {
+			Files []attachmentNode `xml:"File"`
+			Imgs  []attachmentNode `xml:"Img"`
+		} `xml:"Obj"`
+	} `xml:"Content"`
+}
+
+type attachmentNode struct {
+	Hash     string `xml:"Hash,attr"`
+	FileName string `xml:"FileName,attr"`
+	FileSize string `xml:"FileSize,attr"`
+	FID      string `xml:"FID,attr"`
+	Key      string `xml:"KEY,attr"`
+	FSIP     string `xml:"FSIP,attr"`
+	FSP      string `xml:"FSP,attr"`
+	FSDomain string `xml:"FSDomain,attr"`
+}
+
+type uploadedFileDocument struct {
+	XMLName        stdxml.Name `xml:"UploadFileInfo"`
+	FileID         string      `xml:"FileID,attr"`
+	FileKey        string      `xml:"FileKey,attr"`
+	FileName       string      `xml:"FileName,attr"`
+	FileSize       string      `xml:"FileSize,attr"`
+	FileUploadTime string      `xml:"FileUploadTime,attr"`
+	FileSender     string      `xml:"FileSender,attr"`
+	FileReceivers  string      `xml:"FileReceivers,attr"`
+}
+
+var (
+	regexTxt     = regexp.MustCompile(`(?s)<Txt>(.*?)</Txt>`)
+	regexAttach  = regexp.MustCompile(`(?s)<(File|Img)\b([^>]*)>`)
+	regexAttr    = regexp.MustCompile(`([A-Za-z_]+)\s*=\s*"([^"]*)"`)
+	regexXMLDecl = regexp.MustCompile(`(?s)<\?xml[^>]*\?>`)
+)
+
+func stripXMLDecl(s string) string {
+	return strings.TrimSpace(regexXMLDecl.ReplaceAllString(s, ""))
+}
+
+// splitSemiList 把 "a;b;c;" 拆成去空的字符串列表。
+func splitSemiList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ";")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func parseSize(s string) int64 {
+	n, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n
+}
+
+func attachmentFromNode(n attachmentNode, kind model.AttachmentKind) model.Attachment {
+	return model.Attachment{
+		FID:      n.FID,
+		Key:      html.UnescapeString(n.Key),
+		Name:     html.UnescapeString(n.FileName),
+		Size:     parseSize(n.FileSize),
+		FSP:      n.FSP,
+		FSDomain: n.FSDomain,
+		FSIP:     n.FSIP,
+		Hash:     n.Hash,
+		Kind:     kind,
+	}
+}
+
+func attachmentsByRegex(inner string) []model.Attachment {
+	var out []model.Attachment
+	for _, match := range regexAttach.FindAllStringSubmatch(inner, -1) {
+		attrs := make(map[string]string)
+		for _, kv := range regexAttr.FindAllStringSubmatch(match[2], -1) {
+			attrs[kv[1]] = html.UnescapeString(kv[2])
+		}
+		kind := model.AttachmentFile
+		if match[1] == "Img" {
+			kind = model.AttachmentImg
+		}
+		out = append(out, model.Attachment{
+			FID:      attrs["FID"],
+			Key:      attrs["KEY"],
+			Name:     attrs["FileName"],
+			Size:     parseSize(attrs["FileSize"]),
+			FSP:      attrs["FSP"],
+			FSDomain: attrs["FSDomain"],
+			FSIP:     attrs["FSIP"],
+			Hash:     attrs["Hash"],
+			Kind:     kind,
+		})
+	}
+	return out
 }

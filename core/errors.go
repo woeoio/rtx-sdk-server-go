@@ -22,11 +22,11 @@ func IsRestartRequired(err error) bool { return errors.Is(err, ErrRestartRequire
 
 // SDKError 描述一次 SDK 调用失败：带上操作名与解析出的 HRESULT / SDK 码。
 type SDKError struct {
-	Op       string
-	Err      error
-	HResult  int32  // go-ole 的 OleError.Code()
-	SDKCode  int32  // 从 EXCEPINFO.SCODE 解析出的 SDK 码（无异常时等于 HResult）
-	HasCode  bool
+	Op      string
+	Err     error
+	HResult int32 // go-ole 的 OleError.Code()
+	SDKCode int32 // 从 EXCEPINFO.SCODE 解析出的 SDK 码（无异常时等于 HResult）
+	HasCode bool
 }
 
 func (e *SDKError) Error() string {
