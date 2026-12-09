@@ -26,6 +26,7 @@
 │ rtx-sdk-server-go（本库）                      │
 │  ├─ 根包 rtx：Client 门面 + Config             │
 │  ├─ root / app / filemon / org / ... 对象域包  │
+│  ├─ filefetch 主力文件获取（消息附件→物理复制） │
 │  ├─ model   纯数据（无 COM 依赖）              │
 │  ├─ xml     RTXCData / 各类 XML 字串解析       │
 │  ├─ install RTX 安装目录注册表探测             │
@@ -38,8 +39,23 @@
 └──────────────────────────────────────────────┘
 ```
 
-依赖方向：`对象域包 → core → go-com`；`model / xml` 无 COM 依赖，可被任意包引用。
+依赖方向：`对象域包 → core → go-com`；`model / xml / filefetch / install` 无 COM 依赖，可被任意包引用。
 根包不反向依赖任何对象域包的具体实现细节（只做门面聚合）。
+
+## 文件获取：两条通道，按需选择
+
+库的消费者（消息监控、SDK 接口服务器、IM 代理）都需要拿文件，本库提供两条并行通道：
+
+| | `filefetch/`（**主力/推荐**） | `filemon/`（可选/回退） |
+|---|---|---|
+| 触发 | 消息 Content 的 `<File>`/`<Img>` 节点带 FID | SDK `OnFileUploaded` 事件 |
+| 取文件 | 从安装目录复制 `{fid}.dat`（明文，实测） | SDK `DownloadFile(FID, KEY)` |
+| 前提 | 能访问 RTX 安装目录（同机或 UNC 共享） | 必须与 RTX 同机 |
+| 代价 | 无 COM、不占独占对象、不受 64 槽位约束 | 独占对象（第二个踢掉第一个）+ out 参数 spike |
+| 适用 | **所有挂消息的附件**（含纯文件上传产生的消息） | 纯上传无消息、或安装目录不可达时回退 |
+
+**默认走 `filefetch`**，失败（物理文件不存在/不可读）再回退 `filemon.DownloadFile`。
+实测证据与完整论证见 `docs/01-架构与边界.md` §四。
 
 ## 目录职责
 
@@ -49,7 +65,8 @@
 | `core/` | COM 底座：Session（STA 线程 + 消息泵）、错误码、GUID/DISPID 常量、VARIANT 转换 |
 | `root/` | `IRTXSAPIRootObj` / `RootObj2`：对象工厂 + Login/SendIM/组织管理入口 |
 | `app/` | `IRTXSAPIObj`：消息监控应用（注册/启动/重连 + OnRecvMessage/OnAppStop） |
-| `filemon/` | `IRTXSAPIFileTransferMonitor`：文件监控 + DownloadFile + 三个事件 |
+| `filemon/` | `IRTXSAPIFileTransferMonitor`：官方文件监控 + DownloadFile + 三个事件（**可选/回退**） |
+| `filefetch/` | **主力文件获取**：消息附件 FID → RTX 安装目录物理复制，无 COM 依赖（推荐） |
 | `sms/` | `IRTXSAPISmsObj`：短信收发 |
 | `auth/` | `IRTXSAPIUserAuthObj` / `UserAuthObj2`：用户认证 |
 | `state/` | `IRTXSAPIStateObj` / `ExStateManager`：状态查询 |
@@ -72,7 +89,8 @@
   handler 只投递事件，解析留给 STA 主循环。
 - **StartApp 配额**：每进程累计约 64 次封顶，到限返回 `core.ErrRestartRequired`，
   调用方应退进程由守护拉起。
-- **文件监控独占**：全系统只有一个文件监控对象，`DownloadFile` 要求与 RTX 同机。
+- **文件监控独占**：全系统只有一个文件监控对象，`DownloadFile` 要求与 RTX 同机；
+  故文件获取默认走 `filefetch` 物理复制，`filemon` 仅作回退。
 - **脚本一律 Python，包管理 pnpm，Go 版本用 `g` 管理**（项目约定）。
 
 ## 开发

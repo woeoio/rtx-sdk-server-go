@@ -11,7 +11,8 @@
 | IRTXSAPIRootObj2 | 2 | `root` | 骨架 | 扩展根对象（get_OrgManager）|
 | IRTXSAPIObj | 7 | `app` | 骨架 | 消息监控应用，注册/启动/重连/事件 |
 | IRTXSAPIMessage | 16 | `app` / `model` | 骨架 | 属性读在 core，结果进 model；Key 在 Content 里由 xml 解析 |
-| IRTXSAPIFileTransferMonitor | 3 | `filemon` | 骨架 | 文件监控（独占、同机、out 参数待 spike）|
+| IRTXSAPIFileTransferMonitor | 3 | `filemon` | 骨架 | 官方文件监控（可选/回退；独占、同机、out 参数待 spike）|
+| —（非 SDK 对象，本库自研） | — | **`filefetch`（主力）** | 骨架 | 消息附件 FID → 安装目录物理复制，无 COM，默认文件获取通道 |
 | IRTXSAPISmsObj | 7 | `sms` | 骨架 | 短信 |
 | IRTXSAPIStateObj | 5 | `state` | 骨架 | 状态 |
 | IRTXSAPIExStateManager | 6 | `state` | 骨架 | 扩展状态 |

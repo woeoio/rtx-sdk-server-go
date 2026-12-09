@@ -14,6 +14,8 @@
 //     SDK 的各 COM 对象，按需 import，避免一次性拉起全部能力。
 //  4. 事件回调化。SDK 的连接点事件（OnRecvMessage / OnFileUploaded 等）统一转成 Go 回调，
 //     在 STA 线程解析 IDispatch 参数后，再投递给业务 goroutine。
+//  5. 文件获取双通道。filefetch（主力）：消息附件 FID → RTX 安装目录物理复制，无 COM、
+//     不占独占对象；filemon（可选/回退）：官方 SDK DownloadFile。消费者按需选择，默认前者。
 //
 // 典型用法（骨架，实现见后续阶段）
 //
@@ -33,6 +35,7 @@
 //   - 事件 IDispatch 参数只能在创建它的 STA 线程解析，否则 0x8001010E；handler 只投递事件。
 //   - StartApp 每进程累计约 64 次封顶，到限返回 core.ErrRestartRequired，由调用方退进程。
 //   - 文件监控对象全系统独占，第二个会踢掉第一个；DownloadFile 要求程序与 RTX 同机。
+//     故文件获取默认走 filefetch 物理复制，filemon 仅作回退。
 //
 // 当前状态：目录与 API 契约骨架，实现 TODO。详见 README.md 与 docs/。
 package rtx

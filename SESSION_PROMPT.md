@@ -52,11 +52,14 @@
 8. **Key 不在 SDK 属性层**：官方 `IRTXSAPIMessage` 只有 Sender/Receivers/Content 等，无 Key/Title/Mode；
    Key 在 `Content` 的 RTXCData XML 里 → **业务字段解析是上层扩展点**（`xml` 包 + `app.Options.Parser`），
    不要污染 core/app 的通用层。
-9. **不建独立文件监控实例**：消息 `<File>` 节点已含 FID；文件获取走物理目录复制
-   `{install_dir}\Files\Common\{fid[:2]}\{fid}.dat`（真机实测：一级目录、带连字符的 {FID}.dat、明文）；
-   失败再回退 SDK `DownloadFile`。Hash 不可用于校验，落盘后自算 MD5。filemon 包仅作可选能力保留。
+9. **文件获取双通道，默认走 filefetch**：`filefetch/`（主力，本库同等重要的一等对象）从消息附件
+   FID 定位物理文件 `{install_dir}\Files\Common\{fid[:2]}\{fid}.dat` 并复制（真机实测：一级目录、
+   带连字符的 {FID}.dat、明文）；无 COM、不占文件监控独占对象、不受 64 槽位约束。
+   `filemon/`（官方 SDK 文件监控）保留为可选/回退：物理复制失败或纯上传无消息时走 SDK `DownloadFile`。
+   Hash 不可用于校验，落盘后自算 MD5。两条通道供所有消费者按需选择，非 rtx-msg-monitor 独享。
 10. **文件监控对象的 out 参数**：`OnFileUploaded(..., VARIANT_BOOL* pbDownload)` 带 [out]，
-    go-com/sink 当前 Event.Args 只读——实现 filemon 前先 spike 能否回写，不可行则退化方案。
+    go-com/sink 当前 Event.Args 只读——实现 filemon 前先 spike 能否回写，不可行则退化方案；
+    filefetch 不依赖此事件，无此问题。
 
 ## 建议实现顺序（见 docs/03 文末 TODO）
 
@@ -65,8 +68,9 @@
    这是所有对象域的地基，必须先稳。
 2. **app 对象**：`app.New` + OnRecvMessage 事件解析回投，跑通"发一条消息能收到 model.Message"。
 3. **root 对象**：工厂方法与全局方法。
-4. **其余对象域**（sms/auth/state/org/right/data/filemon）：对照 `docs/02` 的方法清单逐方法补。
-5. **examples**：把两个骨架补成可运行示例。
+4. **filefetch 主力通道**：`filefetch.New/Fetch/FetchTo` + `install.Detect` 联动，跑通"给一个消息附件能复制到本地并算 MD5"。
+5. **其余对象域**（sms/auth/state/org/right/data/filemon）：对照 `docs/02` 的方法清单逐方法补。
+6. **examples**：把两个骨架补成可运行示例。
 
 ## 每阶段验证
 

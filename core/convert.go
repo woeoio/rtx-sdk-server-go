@@ -61,6 +61,10 @@ func VariantInt64(v interface{}) int64 {
 		return n
 	case int:
 		return int64(n)
+	case float32:
+		return int64(n)
+	case float64:
+		return int64(n)
 	case uint8:
 		return int64(n)
 	case uint16:

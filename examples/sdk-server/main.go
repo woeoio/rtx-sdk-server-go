@@ -1,18 +1,53 @@
 //go:build windows
 
-// 独立 SDK 接口服务器消费者骨架（实现期补可运行代码）。
-// 演示在本库之上加 HTTP API + /doc，把 SDK 能力暴露成接口服务。
+// 独立 SDK 接口服务器消费者示例：进程内持有单条 COM 会话，
+// 把消息事件转成 DTO 后可由外部 HTTP /doc 层广播（本示例不引入 HTTP 框架）。
+// 真实实现：Gin/Echo 路由 → root/app/org 方法；SSE/WebSocket 广播 OnMessage；
+// 收到 core.ErrRestartRequired 时返回非 0 退出码，由守护拉起。
 package main
 
 import (
-	"github.com/woeoio/rtx-sdk-server-go"
+	"context"
+	"log"
+	"os"
+	"os/signal"
+
+	rtx "github.com/woeoio/rtx-sdk-server-go"
+	"github.com/woeoio/rtx-sdk-server-go/core"
+	"github.com/woeoio/rtx-sdk-server-go/model"
 )
 
 func main() {
-	// TODO(实现期):
-	//  1. rtx.NewClient 建单会话（COM 串行，所有调用经 Session.CallApp）；
-	//  2. Gin/Echo 路由：root/app/org 方法 → REST；/doc 挂 Swagger；
-	//  3. SSE/WebSocket 广播 app.OnMessage；
-	//  4. 收到 core.ErrRestartRequired 返回非 0 退出，由守护拉起。
-	_, _ = rtx.NewClient(rtx.Config{})
+	cli, err := rtx.NewClient(rtx.DefaultConfig())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	// Root 的方法都经 Session.CallApp 串行执行；HTTP handler 不应直接持有 COM 指针。
+	root := cli.Root()
+	version, err := root.GetVersion()
+	if err != nil {
+		log.Printf("GetVersion (Run 前): %v", err)
+	} else {
+		log.Printf("SDK version: %s", version)
+	}
+
+	monitor, err := cli.App()
+	if err != nil {
+		log.Fatal(err)
+	}
+	monitor.OnMessage(func(_ context.Context, m *model.Message) {
+		// 这里把 m 转成 DTO 后投给 SSE / WebSocket 广播。
+		log.Printf("dto: key=%s sender=%s text=%s", m.Key, m.Sender, m.Text)
+	})
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	if err := monitor.Run(ctx); err != nil {
+		if core.IsRestartRequired(err) {
+			os.Exit(3)
+		}
+		log.Fatal(err)
+	}
 }

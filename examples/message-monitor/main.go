@@ -1,28 +1,61 @@
 //go:build windows
 
-// 消息监控消费者骨架（实现期补可运行代码）。
-// 演示引入本库后如何收到消息、如何从 FID 复制物理文件。
+// 消息监控消费者示例：收到消息后按 FID 从 RTX 物理目录复制附件，并自算 MD5 去重。
+// 生产项目还应在此处接入数据库与 Web UI；本库只负责 SDK 能力，不落盘、不做 HTTP。
 package main
 
 import (
 	"context"
+	"log"
+	"os"
+	"os/signal"
 
-	"github.com/woeoio/rtx-sdk-server-go"
+	rtx "github.com/woeoio/rtx-sdk-server-go"
+	"github.com/woeoio/rtx-sdk-server-go/core"
+	"github.com/woeoio/rtx-sdk-server-go/filefetch"
 	"github.com/woeoio/rtx-sdk-server-go/model"
 )
 
 func main() {
-	// TODO(实现期): 用真实配置构造 Client；正式 AppGUID/AppName 替换示例值。
-	cli, err := rtx.NewClient(rtx.Config{})
+	// 正式部署请生成新的 AppGUID / AppName；示例值来自 SDK 文档。
+	cli, err := rtx.NewClient(rtx.DefaultConfig())
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
-	defer cli.Close()
+	defer func() { _ = cli.Close() }()
 
-	// TODO(实现期): cli.App() 取消息监控对象，注册回调。
-	_ = func(ctx context.Context, m *model.Message) {
-		// 消息入库；对每个 Attachment 用 install.AttachmentPath 复制 .dat 并自算 MD5 去重。
+	monitor, err := cli.App()
+	if err != nil {
+		log.Fatal(err)
 	}
+	// 主力文件获取通道：FID → 安装目录物理复制（无 COM、自算 MD5 去重）。
+	fetcher, err := filefetch.New(filefetch.Config{DestDir: "files", ShardByMD5: true})
+	if err != nil {
+		log.Fatal(err)
+	}
+	monitor.OnMessage(func(ctx context.Context, m *model.Message) {
+		log.Printf("recv key=%s sender=%s text=%s attachments=%d", m.Key, m.Sender, m.Text, len(m.Attachments))
+		for _, att := range m.Attachments {
+			local, md5hex, err := fetcher.Fetch(att, "")
+			if err != nil {
+				// 生产项目可在此回退 filemon.DownloadFile（需与 RTX 同机）。
+				log.Printf("fetch attachment %s: %v", att.FID, err)
+				continue
+			}
+			log.Printf("attachment %s -> %s md5=%s", att.FID, local, md5hex)
+		}
+	})
 
-	// TODO(实现期): 在专用 goroutine 运行，处理 core.ErrRestartRequired → 退进程由守护拉起。
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+
+	// Run 必须在专用 goroutine 调用（内部 LockOSThread + STA 消息泵）。
+	if err := monitor.Run(ctx); err != nil {
+		if core.IsRestartRequired(err) {
+			// 进程内 StartApp 配额已到：退出并由 systemd / 守护拉起新进程。
+			log.Printf("restart required: %v", err)
+			os.Exit(3)
+		}
+		log.Fatal(err)
+	}
 }
