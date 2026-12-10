@@ -3,7 +3,7 @@ module github.com/woeoio/rtx-sdk-server-go/filequeue
 go 1.20
 
 require (
-	github.com/woeoio/rtx-sdk-server-go v0.0.0
+	github.com/woeoio/rtx-sdk-server-go v0.1.0
 	modernc.org/sqlite v1.31.1
 )
 
@@ -22,7 +22,3 @@ require (
 	modernc.org/strutil v1.2.0 // indirect
 	modernc.org/token v1.1.0 // indirect
 )
-
-replace github.com/woeoio/rtx-sdk-server-go => ../
-
-replace github.com/woeoio/go-com => ../../../go/go-com
