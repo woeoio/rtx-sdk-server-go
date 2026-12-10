@@ -29,13 +29,30 @@ type Result struct {
 // 定位：与 filemon.Monitor 平行的另一套文件获取通道，由消费者按需选择；
 // 本包不持有 COM 会话、不占用 SDK 文件监控独占对象。
 type Fetcher interface {
-	// Fetch 根据附件 FID 定位 RTX 服务端物理文件并复制到 destDir。
-	// 返回自包含的 Result（FID / 落盘路径 / 自算 MD5 / 磁盘命中提示）。
+	// Fetch 根据附件 FID 定位 RTX 服务端物理文件，复制到 destDir 并自行命名。
+	//
+	// 参数 destDir 是"目录"，不是完整文件路径——函数会自己拼出最终文件名。
+	// 落盘规则（内容寻址 CAS）：{destDir}/[{md5[:2]}/{md5[2:4]}/]{md5}.dat
+	//   - 文件名统一为 MD5 + ".dat"，与原始文件名无关：同一物理文件即使被改名转发，
+	//     MD5 相同就落到同一路径，去重必然成立（若沿用原扩展名会落出多个副本）。
+	//   - 分片由 Config.ShardByMD5 控制，开启时用 MD5 前 4 位分两级目录
+	//     （每级 2 个十六进制字符，最多 16×16 个一级桶，避免单层 256 桶在大文件池里暴涨）。
+	//   - 落盘前判重：目标已存在且大小与 a.Size 吻合则跳过复制，
+	//     Result.ExistedOnDisk=true；大小不符视为损坏文件，重新原子复制覆盖。
+	//
+	// 传入完整文件路径（如 "D:/files/a.dll"）会被当作目录，
+	// 拼出 "D:/files/a.dll/{md5}.dat" 这样的嵌套路径——需要自定义文件名请改用 FetchTo。
 	// 物理文件不存在/不可读时返回错误，调用方可回退 filemon.DownloadFile。
 	Fetch(a model.Attachment, destDir string) (Result, error)
 
-	// FetchTo 复制到指定完整路径（destPath），用于自定义落盘命名/分目录策略。
-	// 不做判重，Result.ExistedOnDisk 恒 false。
+	// FetchTo 复制到 destPath 指定的"完整文件路径"（含文件名），命名权完全在调用方。
+	//
+	// 与 Fetch 的区别：
+	//   - destPath 是完整路径（如 "D:/files/原名.dll"），不做 MD5 命名、不分目录；
+	//   - 不判重，Result.ExistedOnDisk 恒 false，每次都原子覆盖写；
+	//   - 适合保留原始文件名、按业务维度（日期/发送人）分目录等自定义策略。
+	//
+	// 传入一个目录（如 "D:/files/"）会尝试把目录当文件覆盖写，通常失败。
 	FetchTo(a model.Attachment, destPath string) (Result, error)
 }
 
@@ -51,7 +68,9 @@ type Config struct {
 	// DestDir 是复制落盘根目录。必填（空则 New 返回错误）。
 	DestDir string
 
-	// ShardByMD5 为 true 时按 md5 前 2 位分目录落盘（默认推荐，便于去重）。
+	// ShardByMD5 为 true 时按 MD5 前 4 位分两级目录落盘（md5[:2]/md5[2:4]/），
+	// 推荐开启：单层 256 桶在大文件池里个别桶文件数会暴涨，两级共 65536 桶更均匀。
+	// 仅影响 Fetch；FetchTo 的落盘路径由调用方完全指定，不受此开关影响。
 	ShardByMD5 bool
 }
 
@@ -93,6 +112,7 @@ func New(cfg Config) (Fetcher, error) {
 //
 // 定型流程（见 docs/04 §5.3）：**先读源算 MD5 → 拼目标路径 → 落盘前判重 → 未命中才复制**。
 // 目标文件名就是 MD5，必须先拿到它才能判重——这是"先算 MD5"而非"边复制边算"的根本原因。
+// 落盘布局见 Fetcher.Fetch 接口注释：统一 .dat + 可选两级分片，内容寻址。
 func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 	src := install.AttachmentPath(f.installDir, a.FID)
 	if src == "" {
@@ -110,16 +130,14 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 		return Result{}, err
 	}
 
-	// 2. 用 MD5 拼出最终目标路径（内容寻址：同一内容必然同一路径）
-	ext := filepath.Ext(a.Name)
-	if ext == "" {
-		ext = ".dat"
-	}
+	// 2. 用 MD5 拼出最终目标路径（内容寻址：同一内容必然同一路径）。
+	//    文件名统一 .dat，不带原始扩展名——否则同一文件被改名转发时 MD5 相同、
+	//    扩展名不同，会落出多个副本，判重失效。需要保留原名请走 FetchTo。
 	outDir := dest
 	if f.shard {
-		outDir = filepath.Join(dest, sum[:2])
+		outDir = filepath.Join(dest, sum[:2], sum[2:4]) // 两级分片，避免单层 256 桶暴涨
 	}
-	local := filepath.Join(outDir, sum+ext)
+	local := filepath.Join(outDir, sum+".dat")
 
 	// 3. 落盘前检测：目标已存在且大小吻合 → 命中，直接返回，零写盘。
 	//    大小不符视为半截/损坏文件，落入下方覆盖流程。

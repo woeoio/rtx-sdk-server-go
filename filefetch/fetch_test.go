@@ -50,7 +50,8 @@ func TestFetchAndFetchTo(t *testing.T) {
 	if res.MD5 != helloMD5 {
 		t.Fatalf("MD5 = %s, want %s", res.MD5, helloMD5)
 	}
-	want := filepath.Join(dest, res.MD5[:2], res.MD5+".txt")
+	// 内容寻址：统一 .dat 扩展名（不带原始 .txt），MD5 前 4 位分两级目录
+	want := filepath.Join(dest, res.MD5[:2], res.MD5[2:4], res.MD5+".dat")
 	if res.LocalPath != want {
 		t.Fatalf("local = %q, want %q", res.LocalPath, want)
 	}
@@ -111,7 +112,7 @@ func TestFetchSkipsCopyWhenTargetExists(t *testing.T) {
 	dest := t.TempDir()
 
 	// 预置同 MD5 名的目标文件，内容与源不同但大小相同（5 字节）→ 应被复用、不被覆盖
-	existing := filepath.Join(dest, helloMD5[:2], helloMD5+".txt")
+	existing := filepath.Join(dest, helloMD5[:2], helloMD5[2:4], helloMD5+".dat")
 	if err := os.MkdirAll(filepath.Dir(existing), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +145,7 @@ func TestFetchOverwritesCorruptTarget(t *testing.T) {
 	installDir := t.TempDir()
 	setupSource(t, installDir)
 	dest := t.TempDir()
-	existing := filepath.Join(dest, helloMD5[:2], helloMD5+".txt")
+	existing := filepath.Join(dest, helloMD5[:2], helloMD5[2:4], helloMD5+".dat")
 	if err := os.MkdirAll(filepath.Dir(existing), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +166,42 @@ func TestFetchOverwritesCorruptTarget(t *testing.T) {
 	data, _ := os.ReadFile(res.LocalPath)
 	if string(data) != "hello" {
 		t.Fatalf("损坏目标未被覆盖，内容=%q", data)
+	}
+}
+
+func TestFetchCasIgnoresOriginalExtension(t *testing.T) {
+	// 内容寻址意图：同一物理文件以不同原始文件名/扩展名到达，MD5 相同 => 同一落盘路径
+	// （统一 .dat）。若沿用原扩展名会落出 .dll/.txt/.dat 多个副本，去重失效。
+	installDir := t.TempDir()
+	setupSource(t, installDir) // 源内容 "hello"，MD5=helloMD5
+	dest := t.TempDir()
+	f, err := New(Config{InstallDir: installDir, DestDir: dest, ShardByMD5: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 第一次以 .dll 名义获取
+	r1, err := f.Fetch(model.Attachment{FID: testFID, Name: "x.dll"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 第二次以 .txt 名义获取同名内容
+	r2, err := f.Fetch(model.Attachment{FID: testFID, Name: "y.txt"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.LocalPath != r2.LocalPath {
+		t.Fatalf("同一 MD5 应落同一路径: %q vs %q", r1.LocalPath, r2.LocalPath)
+	}
+	if filepath.Ext(r1.LocalPath) != ".dat" {
+		t.Fatalf("落盘应统一 .dat 扩展名，实际 %q", r1.LocalPath)
+	}
+	if !r2.ExistedOnDisk {
+		t.Fatal("第二次获取同内容应命中磁盘判重")
+	}
+	want := filepath.Join(dest, helloMD5[:2], helloMD5[2:4], helloMD5+".dat")
+	if r1.LocalPath != want {
+		t.Fatalf("分片路径不符: got %q want %q", r1.LocalPath, want)
 	}
 }
 
