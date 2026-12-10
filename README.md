@@ -51,12 +51,14 @@
 | | `filefetch/`（**主力/推荐**） | `filemon/`（可选/回退） |
 |---|---|---|
 | 触发 | 消息 Content 的 `<File>`/`<Img>` 节点带 FID | SDK `OnFileUploaded` 事件 |
-| 取文件 | 从安装目录复制 `{fid}.dat`（明文，实测） | SDK `DownloadFile(FID, KEY)` |
+| 取文件 | 源：`{installDir}\Files\Common\{fid[:2]}\{FID}.dat`（明文，实测）；落盘：内容寻址 `{md5}.dat`（可选 MD5 两级分片） | SDK `DownloadFile(FID, KEY)` |
 | 前提 | 能访问 RTX 安装目录（同机或 UNC 共享） | 必须与 RTX 同机 |
 | 代价 | 无 COM、不占独占对象、不受 64 槽位约束 | 独占对象（第二个踢掉第一个）+ out 参数 spike |
 | 适用 | **所有挂消息的附件**（含纯文件上传产生的消息） | 纯上传无消息、或安装目录不可达时回退 |
 
-**默认走 `filefetch`**，失败（物理文件不存在/不可读）再回退 `filemon.DownloadFile`。
+**默认走 `filefetch`**；物理文件不存在/不可读时的 `filemon.DownloadFile` 回退由**消费层**决定
+（本库不自动切通道）。`Fetch` 返回自包含 `Result{FID, LocalPath, MD5, ExistedOnDisk}`：
+源端按 FID 定位、落盘按 MD5 内容寻址，两套键各司其职。
 实测证据与完整论证见 `docs/04-文件获取-物理复制定型方案.md`（本主题真相源）。
 
 ## 目录职责
@@ -79,8 +81,8 @@
 | `model/` | 纯数据结构（Message / Attachment / User / Dept ...），无 COM 依赖 |
 | `xml/` | RTXCData 及各 XML 字串（`xml_*.md`）解析 |
 | `install/` | 注册表探测 RTX 服务端安装目录：`HKLM\SOFTWARE\Tencent\RTXServer\INSTALLDIR`；找不到返回 `ErrInstallDirNotFound`（无默认路径回退，调用方拒绝启动）|
-| `examples/` | 消息监控、SDK 接口服务器的最小示例骨架 |
-| `docs/` | 架构与边界、SDK 对象映射表、消费者集成指南 |
+| `examples/` | 最小接入示例；常驻监控/真机烟测见 `../rtx-sdk-smoketest/` |
+| `docs/` | 01 架构边界、02 对象映射、03 集成指南、04 文件获取真相源、05 差异台账（已归档）、06 filequeue 设计 |
 
 ## 硬约束（改动前必读）
 
@@ -130,17 +132,25 @@ go test ./...
 cd filequeue && go test ./... && GOARCH=386 go test ./...
 ```
 
-## 投用前检查（真机未验证项）
+## 真机验证状态与投用前检查
 
-代码层已就绪，但以下需在有 RTX Server 的环境现场确认，确认前不要按"已验证"对外承诺：
+### 已验证（2026-12-10，RTX Server 192.168.168.232）
 
-1. **消息事件端到端**：`rtxcli.exe` 发一条消息，确认 `OnRecvMessage` 能解析出 `model.Message`
-   （事件 IID/DISPID 来自实测与官方 TypeLib，但本包装层尚未跑通完整链路）。
-2. **安装目录探测**：`install.Detect()` 的注册表路径在本机实际值，UNC 共享场景 `filefetch` 的读写权限。
-3. **附件落盘**：`filefetch.Fetch` 从 `Files\Common\{fid[:2]}\{FID}.dat` 复制成功，MD5 自算一致。
-4. **纯上传是否产生 `<File>` 消息**：决定 `filefetch` 是否覆盖所有附件场景。
-5. **FID 与 FileKey 同一性**：`docs/04` 标记为"待真机确认"。
-6. **AppGUID / AppName**：正式部署必须换成自己申请的值，勿用示例值 `RTXSTestApp`。
+- **消息端到端**：`rtxcli.exe` 与 RTX 客户端发文本消息，`OnRecvMessage` → `model.Message` 解析通过；
+  老化测试零丢消息，同 GUID 双开互踢后持续退避重连恢复在线。
+- **附件落盘**：客户端发 `DialerAllInOne.dll`，源 R 盘与 `D:\RTXFiles` 落盘字节数/MD5 一致，
+  `Result{FID, LocalPath, MD5, ExistedOnDisk}` 链路闭环。
+- **双事件**：`OnMessage` 每批一次、`OnMessageOnce` 聚合一次且 `Receivers` 全量（真机单聊 + 480 人 18 批单测样本）。
+- **脏数据容错**：乱 KEY（空格/反斜杠/`&amp;gt;`/反引号）与正文 `U+0018` 控制字符均有回归样本覆盖。
+- 完整证据与运行方式见 `../rtx-sdk-smoketest/README.md`。
+
+### 仍待现场确认（不影响已验证链路，确认前不要对外承诺"已覆盖"）
+
+1. **纯上传是否产生 `<File>` 消息**：决定 `filefetch` 是否覆盖全部附件场景。
+2. **FID ↔ FileKey 同一性**：`docs/04` 仍标记为待确认；当前落盘只依赖 FID，不受影响。
+3. **正式 AppGUID / AppName**：部署必须换成自己申请的值，勿用示例值 `RTXSTestApp`。
+4. **Win7 SP1 实机 + UNC 共享**：工具链已按 Go 1.20/386 约束编译，但未在 Win7 实机与 UNC 挂载场景跑过。
+5. **`filequeue` 接入真实消息流**：单测与 386 构建通过，尚未与 `rtx-msg-monitor` 联调（见 `docs/06` §八）。
 
 ## 相关文档
 
@@ -148,6 +158,6 @@ cd filequeue && go test ./... && GOARCH=386 go test ./...
 - `docs/02-SDK对象映射表.md`
 - `docs/03-消费者集成指南.md`
 - **`docs/04-文件获取-物理复制定型方案.md`** —— 文件获取主题的真相源（证据链 + 可执行细节 + 决策时间线）
-- `docs/05-文档与代码差异清单.md`
+- `docs/05-文档与代码差异清单.md` —— 已归档：2026-12-09 的 10 项差异全部由 `2eadcd0` 等提交收敛，保留台账
 - `docs/06-filequeue-编排组件设计.md` —— 独立异步编排组件（自有 SQLite 任务表 + 有界 worker）
 - 上游设计：`../viim/ai/007~011`、`../RTX-SDK-注册与重连避坑.md`

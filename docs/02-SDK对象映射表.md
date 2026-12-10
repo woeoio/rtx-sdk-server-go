@@ -1,43 +1,56 @@
 # 02 SDK 对象 → Go 包映射表
 
 > 依据：`viim/SDK文档/官方/01-server-sdk/第六章 ServerSDK API 参考/RTXServer SDK接口/`
-> 与 `第二章/第一节 RTXSAPILib库参考/`。方法数为官方接口目录文件数（骨架阶段先列规模，实现期逐方法补齐）。
+> 与 `第二章/第一节 RTXSAPILib库参考/`。方法数为官方接口目录文件数（规模参考）。
+> 2026-12-10 更新：全部对象域**已实现**，状态列从骨架期改写；补充双事件、聚合字段与实测结论。
+> 未逐一覆盖的冷门方法经各包的 `Call` 通道可达。
 
 ## 一、RTXSAPILib 库（新接口，推荐，本库主要包装对象）
 
 | SDK 接口 | 方法数 | Go 包 | 状态 | 备注 |
 |---|---|---|---|---|
-| IRTXSAPIRootObj | 22 | `root` | 骨架 | 根对象/工厂/全局方法，最重要 |
-| IRTXSAPIRootObj2 | 2 | `root` | 骨架 | 扩展根对象（get_OrgManager）|
-| IRTXSAPIObj | 7 | `app` | 骨架 | 消息监控应用，注册/启动/重连/事件 |
-| IRTXSAPIMessage | 16 | `app` / `model` | 骨架 | 属性读在 core，结果进 model；Key 在 Content 里由 xml 解析 |
-| IRTXSAPIFileTransferMonitor | 3 | `filemon` | 骨架 | 官方文件监控（可选/回退；独占、同机、out 参数待 spike）|
-| —（非 SDK 对象，本库自研） | — | **`filefetch`（主力）** | 骨架 | 消息附件 FID → 安装目录物理复制，无 COM，默认文件获取通道；返回 `Result{FID, LocalPath, MD5, ExistedOnDisk}` |
-| IRTXSAPISmsObj | 7 | `sms` | 骨架 | 短信 |
-| IRTXSAPIStateObj | 5 | `state` | 骨架 | 状态 |
-| IRTXSAPIExStateManager | 6 | `state` | 骨架 | 扩展状态 |
-| IRTXSAPIDeptManager | 17 | `org` | 骨架 | 部门 |
-| IRTXSAPIUserManager | 15 | `org` | 骨架 | 用户 |
-| IRTXSAPIOrgManager | 3 | `org` | 骨架 | 组织架构 |
-| IRTXSAPIDisGroupManager | 13 | `org` | 骨架 | 讨论组 |
-| IRTXSAPIRightManager | 17 | `right` | 骨架 | 权限 |
-| IRTXSAPIUserAuthObj | 13 | `auth` | 骨架 | 认证 |
-| IRTXSAPIUserAuthObj2 | 2 | `auth` | 骨架 | 认证扩展 |
-| IRTXSAPIData | 19 | `data` | 骨架 | 通用数据容器 |
-| IRTXSAPIDataCollection | 6 | `data` | 骨架 | 数据集合 |
+| IRTXSAPIRootObj | 22 | `root` | 已实现 | 根对象/工厂/全局方法，最重要 |
+| IRTXSAPIRootObj2 | 2 | `root` | 已实现 | 扩展根对象（get_OrgManager）|
+| IRTXSAPIObj | 7 | `app` | 已实现 | 消息监控应用：注册/启动/重连 + **双事件 OnMessage / OnMessageOnce** + OnAppStop |
+| IRTXSAPIMessage | 16 | `app` / `model` | 已实现 | 属性读在 core，结果进 model；Key/Title/Mode/正文在 Content 里由 xml 解析；新增 `ImMessageID`/`DisGroupRecv` 与 `DedupKey()` |
+| IRTXSAPIFileTransferMonitor | 3 | `filemon` | 已实现 | 官方文件监控（可选/回退；out 参数不可回写，退化为显式 DownloadFile）|
+| —（非 SDK 对象，本库自研） | — | **`filefetch`（主力）** | 已实现 | 消息附件 FID → 安装目录物理复制，无 COM，默认文件获取通道；`Fetch` 内容寻址 `{md5}.dat`，`FetchTo` 调用方命名；返回 `Result{FID, LocalPath, MD5, ExistedOnDisk}` |
+| —（非 SDK 对象，库内聚合） | — | **`aggregate`** | 已实现 | `DedupKey()` 合批 → 一条完整消息；事件 2 的引擎，无 COM 依赖 |
+| IRTXSAPISmsObj | 7 | `sms` | 已实现 | 短信 |
+| IRTXSAPIStateObj | 5 | `state` | 已实现 | 状态 |
+| IRTXSAPIExStateManager | 6 | `state` | 已实现 | 扩展状态 |
+| IRTXSAPIDeptManager | 17 | `org` | 已实现 | 部门 |
+| IRTXSAPIUserManager | 15 | `org` | 已实现 | 用户 |
+| IRTXSAPIOrgManager | 3 | `org` | 已实现 | 组织架构 |
+| IRTXSAPIDisGroupManager | 13 | `org` | 已实现 | 讨论组 |
+| IRTXSAPIRightManager | 17 | `right` | 已实现 | 权限 |
+| IRTXSAPIUserAuthObj | 13 | `auth` | 已实现 | 认证 |
+| IRTXSAPIUserAuthObj2 | 2 | `auth` | 已实现 | 认证扩展 |
+| IRTXSAPIData | 19 | `data` | 已实现 | 通用数据容器 |
+| IRTXSAPIDataCollection | 6 | `data` | 已实现 | 数据集合 |
+
+> 消费层还有独立 module `filequeue`（自有 SQLite 任务表 + 有界 worker），不在本表——
+> 它 import 本库，本库不 import 它，见 `06-filequeue-编排组件设计.md`。
 
 ## 二、事件接口 → Go 回调
 
 | SDK 事件接口 | 事件 | Go 包 / 回调 |
 |---|---|---|
-| `_IRTXSAPIObjEvents` | OnRecvMessage, OnAppStop | `app.OnMessage` / `app.OnStopped` |
-| `_IRTXSAPIFileTransferMonitorEvents` | OnFileUploaded, OnDownloadComplete, OnDownloadFail | `filemon.OnUploaded` / `OnDownloadComplete` / `OnDownloadFailed` |
-| `_IRTXSAPISmsObjEvents` | 短信到达事件 | `sms`（实现期补）|
-| `_IRTXSAPIUserAuthObjEvents` | 认证事件 | `auth`（实现期补）|
+| `_IRTXSAPIObjEvents` | OnRecvMessage | `app.OnMessage`（事件 1，每批一次；`aggregate` 侧每批喂入）|
+| `_IRTXSAPIObjEvents` | OnRecvMessage（合批后） | `app.OnMessageOnce`（事件 2，一条消息一次、接收人全量，推荐）|
+| `_IRTXSAPIObjEvents` | OnAppStop | `app.OnStopped`（配合持续退避重连）|
+| `_IRTXSAPIFileTransferMonitorEvents` | OnFileUploaded, OnDownloadComplete, OnDownloadFail | `filemon.OnUploaded` / `OnDownloadComplete` / `OnDownloadFailed`（IID/DISPID 运行时 `sink.Discover` 反查）|
+| `_IRTXSAPISmsObjEvents` | 短信到达事件 | `sms`（未逐方法覆盖，经 Call 可达）|
+| `_IRTXSAPIUserAuthObjEvents` | 认证事件 | `auth`（未逐方法覆盖，经 Call 可达）|
+
+两个消息回调签名均为 `func(context.Context, *model.Message)`，在**独立 goroutine** 执行，
+不阻塞 STA 泵。事件 2 默认 200ms 静默窗口，可通过 `app.Options.AggregateQuietPeriod`
+调整、`AggregateFlushOnNewKey` 切 VB6 零延迟语义；`Run` 退出时冲刷最后一条。
+详见 `04` §5.6。
 
 ## 三、工厂方法（IRTXSAPIRootObj）
 
-| 工厂方法 | 返回对象 | Go 入口（规划）|
+| 工厂方法 | 返回对象 | Go 入口 |
 |---|---|---|
 | CreateAPIObj | IRTXSAPIObj | `app.New` |
 | CreateAPIFileMonitorObj | IRTXSAPIFileTransferMonitor | `filemon.New` |
@@ -62,7 +75,7 @@
 | 登录失败 | -17726 | 同上 |
 | DISP_E_EXCEPTION | 0x80020009 | COM 标准 |
 
-文件监控事件 IID/DISPID：**未实测**，实现期用 `sink.Discover` 反查，不得凭事件顺序假定。
+文件监控事件 IID/DISPID 不写死，`filemon` 运行时用 `sink.Discover` 反查（已实测可行）。
 
 ## 五、RTXServerApi 库（旧接口，兼容）
 

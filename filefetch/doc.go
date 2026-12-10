@@ -4,8 +4,11 @@
 // 为什么是主力（实测证据见 docs/01-架构与边界.md §四）：
 //   - 消息 Content 的 <File>/<Img> 节点已带齐 FID/Key/FileName/FileSize，
 //     拿到 FID 即可定位物理文件，无需注册独占的文件监控对象、无需处理回调；
-//   - RTX 服务端物理存储已实测：{installDir}\Files\Common\{fid[:2]}\{fid}.dat，
-//     只有一级分片目录、文件名带连字符、内容为明文，直接复制即得原文件；
+//   - RTX 服务端**源端**物理存储已实测：{installDir}\Files\Common\{fid[:2]}\{fid}.dat，
+//     只有一级分片目录、文件名带连字符、内容为明文（唯一真相源：install.AttachmentPath）；
+//   - **落盘端是另一套规则**：Fetch 先算源 MD5，再内容寻址写入
+//     {destDir}/[{md5[:2]}/{md5[2:4]}/]{md5}.dat，统一 .dat 扩展名、与原始文件名无关；
+//     需要保留原文件名请用 FetchTo（由调用方指定完整路径）。详见 Fetcher 接口注释与 docs/01 §四；
 //   - 安装目录走注册表自动探测（HKLM\SOFTWARE\Tencent\RTXServer\INSTALLDIR，见 install 包）。
 //
 // 与 filemon 的分工：

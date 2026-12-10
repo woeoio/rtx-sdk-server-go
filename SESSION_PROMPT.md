@@ -5,30 +5,35 @@
 
 ---
 
-我要实现一个 Go 库：**rtx-sdk-server-go**——把腾讯通 RTX Server SDK 用 go-com 完整包装成纯 Go API。
-骨架已搭好并推送到 GitHub，本次任务是**逐包填充实现**（骨架里所有构造函数都是 `panic("TODO — 实现期填充")`）。
+我要维护并集成 Go 库：**rtx-sdk-server-go**——把腾讯通 RTX Server SDK 用 go-com 完整包装成纯 Go API。
+（原文写于骨架期；下列状态已于 2026-12-10 就地更新，历史任务背景保留供追溯。）
 
 ## 项目位置与状态
 
 - 本地根目录：`D:/code/rtx/rtx-sdk-server-go/`
 - GitHub：`https://github.com/woeoio/rtx-sdk-server-go`（public，module 名与仓库路径一致）
-- 当前状态：**37 个文件的骨架，已双架构编译通过（amd64 + 386），但零实现代码**
-- 依赖：`github.com/woeoio/go-com`（本地 `D:/code/go/go-com`，go.mod 用 `replace ../../go/go-com`）、
-  `github.com/go-ole/go-ole v1.3.0`
+- 当前状态（2026-12-10）：**全部对象域已实现并发布**；Go 1.20 / 386+amd64 构建、vet、单测、race 全过；
+  RTX 真机端到端闭环（文本收发、老化零丢、退避重连、附件落盘、双事件）。详见 README 顶部。
+- 依赖：`github.com/woeoio/go-com`（已发布版，`go.mod` **无本地 replace**）、
+  `github.com/go-ole/go-ole v1.3.0`；`filequeue` 独立 module 另依赖 `modernc.org/sqlite v1.31.1`。
 
 ## 必读文件（按顺序，开始前全部读完）
 
-1. `D:/code/rtx/rtx-sdk-server-go/README.md` —— 库定位、分层、目录职责、硬约束
-2. `D:/code/rtx/rtx-sdk-server-go/docs/01-架构与边界.md` —— **最重要**：分层决策、SDK 接入 8 条硬约束
-3. **`D:/code/rtx/rtx-sdk-server-go/docs/04-文件获取-物理复制定型方案.md`** —— 文件获取主题真相源：
-   双通道决策、HTTP 方案废弃归因、真机落盘证据、注册表挖据、字段对比、可执行方案、待确认项
-4. `D:/code/rtx/rtx-sdk-server-go/docs/02-SDK对象映射表.md` —— 17 个 SDK 接口 → Go 包、已确认常量
-5. `D:/code/rtx/rtx-sdk-server-go/docs/03-消费者集成指南.md` —— 三类消费者 + 文末 TODO 清单（实现顺序依据）
-6. `D:/code/go/go-com/README.md` —— go-com 能力边界、STA 消息泵判定表、事件发现机制
-7. `D:/code/rtx/rtx-connector-sample/` —— **实现的直接参照**：
-   `connector.go`（生命周期/重连/STA 解析）、`message.go`（属性读取/Text 提取）、
-   `errors.go`（错误码与 HRESULT 解析）、`config.go`（配置）
-8. `D:/code/rtx/RTX-SDK-注册与重连避坑.md` —— SDK 硬约束原文
+1. `D:/code/rtx/rtx-sdk-server-go/README.md` —— 库定位、分层、目录职责、硬约束、真机验证状态
+2. `D:/code/rtx/rtx-sdk-server-go/docs/01-架构与边界.md` —— **最重要**：分层决策、SDK 接入硬约束、
+   消息层真机坑（分批/乱 KEY/控制字符）、版本约束
+3. **`D:/code/rtx/rtx-sdk-server-go/docs/04-文件获取-物理复制定型方案.md`** —— 文件获取主题真相源，
+   §5.5/5.6 另含群聊拆批与双事件证据
+4. `D:/code/rtx/rtx-sdk-server-go/docs/02-SDK对象映射表.md` —— SDK 对象/事件 → Go 包映射（已实现状态）
+5. `D:/code/rtx/rtx-sdk-server-go/docs/03-消费者集成指南.md` —— 三类消费者接入范式 + 实现状态清单
+6. `D:/code/rtx/rtx-sdk-server-go/docs/06-filequeue-编排组件设计.md` —— 消费层异步编排组件
+7. `D:/code/rtx/rtx-sdk-server-go/docs/05-文档与代码差异清单.md` —— **已归档**，只作历史追溯，无待办
+8. `D:/code/rtx/rtx-sdk-smoketest/README.md` —— 真机烟测/常驻监控程序与运行方式
+9. `D:/code/go/go-com/README.md` —— go-com 能力边界、STA 消息泵判定表、事件发现机制
+10. `D:/code/rtx/rtx-connector-sample/` —— **实现的直接参照**：
+    `connector.go`（生命周期/重连/STA 解析）、`message.go`（属性读取/Text 提取）、
+    `errors.go`（错误码与 HRESULT 解析）、`config.go`（配置）
+11. `D:/code/rtx/RTX-SDK-注册与重连避坑.md` —— SDK 硬约束原文
 
 ## 项目目标与边界
 
@@ -53,34 +58,42 @@
 8. **Key 不在 SDK 属性层**：官方 `IRTXSAPIMessage` 只有 Sender/Receivers/Content 等，无 Key/Title/Mode；
    Key 在 `Content` 的 RTXCData XML 里 → **业务字段解析是上层扩展点**（`xml` 包 + `app.Options.Parser`），
    不要污染 core/app 的通用层。
-9. **文件获取双通道，默认走 filefetch**：`filefetch/`（主力，本库同等重要的一等对象）从消息附件
-   FID 定位物理文件 `{install_dir}\Files\Common\{fid[:2]}\{fid}.dat` 并复制（真机实测：一级目录、
-   带连字符的 {FID}.dat、明文）；无 COM、不占文件监控独占对象、不受 64 槽位约束。
-   `filemon/`（官方 SDK 文件监控）保留为可选/回退：物理复制失败或纯上传无消息时走 SDK `DownloadFile`。
-   Hash 不可用于校验，落盘后自算 MD5。两条通道供所有消费者按需选择，非 rtx-msg-monitor 独享。
-10. **文件监控对象的 out 参数**：`OnFileUploaded(..., VARIANT_BOOL* pbDownload)` 带 [out]，
-    go-com/sink 当前 Event.Args 只读——实现 filemon 前先 spike 能否回写，不可行则退化方案；
-    filefetch 不依赖此事件，无此问题。
+9. **文件获取双通道，默认走 filefetch**：`filefetch/`（主力，本库一等对象）源端按附件 FID 定位
+   `{install_dir}\Files\Common\{fid[:2]}\{fid}.dat`（真机实测：一级分片、FID 带连字符、明文），
+   **落盘端按 MD5 内容寻址** `{md5}.dat`（`ShardByMD5=true` 时两级分片；`FetchTo` 由调用方指定完整路径保留原名）。
+   两者都返回自包含 `Result{FID, LocalPath, MD5, ExistedOnDisk}`。无 COM、不占文件监控独占对象、
+   不受 64 槽位约束。`filemon/` 仅作可选/回退：物理复制失败或纯上传无消息时由**消费层**决定是否走
+   SDK `DownloadFile`。Hash 不可用于校验，自算 MD5。两条通道供所有消费者按需选择。
+10. **文件监控对象的 out 参数已 spike 完成**：`OnFileUploaded(..., VARIANT_BOOL* pbDownload)` 带 [out]，
+    go-com/sink 的 `Event.Args` 只读、无法回写，退化为显式 `DownloadFile`；事件 IID/DISPID 用
+    `sink.Discover` 运行时反查。filefetch 不依赖此事件，无此问题。
+11. **群聊 25 人分批 + 双事件**：480 人群拆 18 批 `OnRecvMessage`，各批 Key/ImMessageID/正文相同、
+    Receivers/DisGroupRecv 不同。去重键是 `Message.DedupKey()`（im_message_id → Mode=4 的 Title → Key），
+    **不能用 Key**。`app.OnMessage` 每批一次；`app.OnMessageOnce` 由库内 `aggregate` 合并后一条消息一次、
+    接收人全量（推荐）。回调都在独立 goroutine，不阻塞 STA 泵；事件 2 默认 200ms 静默窗口，退出时冲刷。
+12. **KEY 极乱 + XML 控制字符**：KEY 实测含空格/反斜杠/`&amp;gt;`/反引号，FID 才是稳定 UUID v4；
+    正文出现过 `U+0018` 导致 `encoding/xml` 解析失败，由 `xml.sanitizeXMLControls` 剔除 C0（保留 \t\n\r）。
+    `app.New` 必须透传 `Logf`，否则解析错误静默吞消息。
 
-## 建议实现顺序（见 docs/03 文末 TODO）
+## 实现状态与未覆盖项（原「建议实现顺序」已全部完成）
 
-1. **core 底座**：`convert.go` 从 sample 迁移 → `install.Detect/AttachmentPath`（注册表）→
-   `xml.ParseMessageContent/ParseUploadFileInfo` → `core.Session` 具体实现（STA 线程+泵+生命周期+重连）。
-   这是所有对象域的地基，必须先稳。
-2. **app 对象**：`app.New` + OnRecvMessage 事件解析回投，跑通"发一条消息能收到 model.Message"。
-3. **root 对象**：工厂方法与全局方法。
-4. **filefetch 主力通道**：`filefetch.New/Fetch/FetchTo` + `install.Detect` 联动，跑通"给一个消息附件能复制到本地并算 MD5"。
-   注意 `New` 已是三层 fail-fast（显式 InstallDir → 注册表 → `ErrInstallDirNotFound` 拒绝启动，无默认回退）；
-   `Fetch` 的**落盘前检测**已实现（`fileMD5` 先算 → 命中零写盘 → 未命中 `copyAtomic`，见 docs/04 §5.3/5.4）。
-5. **其余对象域**（sms/auth/state/org/right/data/filemon）：对照 `docs/02` 的方法清单逐方法补。
-6. **examples**：把两个骨架补成可运行示例。
+- **已完成**：core 底座（STA 线程+泵+生命周期+退避重连）、app 双事件 + `aggregate` 合批、
+  root 工厂、filefetch 主力通道（三层 fail-fast + 落盘前检测 + MD5 分片）、全部对象域、
+  filequeue 独立 module、Go 1.20 降版与去 replace、真机端到端闭环。提交链见 `git log`。
+- **仍未覆盖**：纯上传是否产生 `<File>` 消息、FID↔FileKey 同一性、正式 AppGUID/AppName、
+  Win7 SP1 实机、UNC 共享读写、`filequeue` 接入真实消息流的联调。见 README「真机验证状态与投用前检查」。
+- **维护原则**：真机发现新坑 → 库内修复 → 同步 `docs/01`~`04`/`06` 与 README → commit；
+  `docs/05` 已归档，不要复活其中的待办语义。
 
-## 每阶段验证
+## 验证方式
 
-- `go build ./...` 与 `GOARCH=386 go build ./...` 都要过。
-- core/app 跑通后，用 `D:/code/rtx/rtx-proto/rtxcli.exe`（账号 Dong/dzh，密码 0）向测试 RTX Server
-  `192.168.168.232:8006` 发消息做端到端验证（该机可还原快照）。
-- 每完成一个阶段就 commit（语义化 message），保持迭代有记录。
+- Go 1.20 工具链（`D:/pro/gvm/versions/1.20`，由 `g` 管理，`GOTOOLCHAIN=local` 防漂移）：
+  `go build ./...`、`GOARCH=386 go build ./...`、`go vet ./...`、`go test ./...`、
+  `GOARCH=386 go test ./...` 都要过；`filequeue` 是独立 module，需在其目录单独跑。
+- 真机：RTX Server `192.168.168.232:8006`，账号 xing/dzh/dong（密码 0），可用
+  `D:/code/rtx/rtx-proto/rtxcli.exe` 发文本；常驻监控与双事件验证用
+  `D:/code/rtx/rtx-sdk-smoketest/run-watch.bat` 和 `smoke.exe -once`（该机可还原快照）。
+- 每次改动先同步文档再 commit（语义化 message），保持迭代有记录。
 
 ## 协作约定
 

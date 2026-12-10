@@ -1,7 +1,8 @@
 # 06 filequeue 编排组件设计
 
-> 生成：2026-12-09 22:40。状态：设计定型，核心代码随本文落地。
-> 关联：`04-文件获取-物理复制定型方案.md` §六（消费层异步回写工作流）、`05-文档与代码差异清单.md` §四（FID 形态）。
+> 初稿：2026-12-09 22:40；2026-12-10 更新状态：核心代码已实现并发布 v0.1.0，单测通过。
+> 关联：`04-文件获取-物理复制定型方案.md` §六（消费层异步回写工作流）、
+> `05-文档与代码差异清单.md`（已归档；§四 FID 形态结论仍有效）、`03-消费者集成指南.md`（消费层接入范式）。
 
 ## 一、定位：它是消费层组件，不是 SDK 库的一部分
 
@@ -21,7 +22,8 @@
 ## 二、为什么是独立 module，而不是 SDK 库的子包
 
 `filequeue` 带自己的 `go.mod`（module path = `github.com/woeoio/rtx-sdk-server-go/filequeue`），
-`replace` 指回父仓库。这么做是为了**父库 `go.mod` 零新增依赖**：
+**发布态用 `require github.com/woeoio/rtx-sdk-server-go v0.1.0`，无本地 replace**（早期设计期的本地 replace 已解除）。
+这么做的目的是**父库 `go.mod` 零新增依赖**：
 
 - SQLite 驱动（`modernc.org/sqlite`）只出现在 `filequeue/go.mod`，不污染 `rtx-sdk-server-go` 主库；
 - 只 import 根包 / `app` / `filefetch` 的消费者，完全不知道 SQLite 存在；
@@ -29,13 +31,15 @@
 
 代价：`go build ./...` 在父目录不会递归进嵌套 module，`filequeue` 要单独构建/测试。验收命令见 §七。
 
-**驱动选型**：`modernc.org/sqlite`（纯 Go，无 cgo）——项目硬性要求 `GOARCH=386` 交叉编译，
-CGO 驱动在 386 下需要 32 位 gcc，不可用。此选型与 `rtx-msg-monitor/DESIGN.md` 一致。
+**驱动选型**：`modernc.org/sqlite v1.31.1`（纯 Go，无 cgo）——项目硬性要求 `GOARCH=386` 交叉编译，
+CGO 驱动在 386 下需要 32 位 gcc，不可用；且 1.31.1 是最后一个既提供 `sqlite_windows_386.go`、
+又不依赖 Go 1.21 `runtime.Pinner` 的版本，**不要升级**。此选型与 `rtx-msg-monitor/DESIGN.md` 一致。
 
 ## 三、协作关系（谁调用谁）
 
 ```
-消费层 OnMessage（SDK 给的 goroutine，轻量）
+消费层 OnMessageOnce（事件 2，推荐）/ OnMessage（事件 1，逐批）
+    │  回调在独立 goroutine（不阻塞 STA 泵）
     │  Enqueue(Task{FID, Key, Name, Size})   ← 一次 SQLite INSERT，毫秒级
     ▼
 filequeue 自己的 tasks.db
@@ -49,9 +53,11 @@ OnComplete(result)  回调消费层 → 消费层按 result.FID 批量 UPDATE �
 
 关键点：
 
-- `OnMessage` 里**只做 Enqueue**，不做复制、不算 MD5——STA 投递过来的 goroutine 迅速结束。
+- 消息回调（推荐 `OnMessageOnce`，一条消息一次）里**只做入库 + Enqueue**，不做复制、不算 MD5；
+  回调在独立 goroutine 执行（不是 STA 线程），但仍应尽快返回。
 - worker 数量有界（默认 4，可配），不会随消息量无限增长。
 - 完成回调在 worker goroutine 里同步调用；消费层回调应保持轻量（只写库），重活再自己开池。
+- `OnComplete` 是 **at-least-once**，消费层按 `result.FID` 幂等回写。
 
 ## 四、任务表（组件自己的 DB）
 
@@ -128,18 +134,24 @@ func (q *Queue) Close() error
 ## 七、验收命令
 
 ```bash
+# Go 1.20 工具链（g 管理，GOTOOLCHAIN=local 防漂移）
 cd rtx-sdk-server-go/filequeue
 go mod tidy
 go build ./...          && GOARCH=386 go build ./...
 go vet ./...
 go test ./...           && GOARCH=386 go test ./...
 # 父库不受影响：
-cd .. && go build ./... && GOARCH=386 go build ./...
+cd .. && go build ./... && GOARCH=386 go build ./... && go vet ./... && go test ./...
 ```
 
-## 八、本轮落地范围与后续
+## 八、落地状态与后续
 
-本轮实现**核心闭环**：任务表、幂等 Enqueue、有界 worker 池、租约崩溃恢复、完成通知重放、单测。
+**已实现核心闭环**：任务表、幂等 Enqueue、有界 worker 池、租约崩溃恢复、完成通知重放、单测；
+`go.mod` 已解除本地 replace，依赖父库发布版 `v0.1.0`，SQLite 锁 `v1.31.1`（Win7/386 约束）。
+
+**验证边界**：单测与 386 构建通过；真机已验证的是 SDK 双事件与 `filefetch` 物理落盘，
+`filequeue` 尚未接入真实消息流跑过端到端，接入 `rtx-msg-monitor` 时须补一次联调。
+
 明确**不做**（后续按需）：
 
 - `filemon.DownloadFile` 回退（组件只透传 Key，回退由消费层在失败时自行处理）；
@@ -154,3 +166,5 @@ cd .. && go build ./... && GOARCH=386 go build ./...
 | 同日 22:25 | 确认 app 回调已在独立 goroutine（`go cb`），队列动机是背压 + 可靠性，不是解耦 STA |
 | 同日 22:35 | 否决 JSON 文件队列（并发写/状态回写/回调不可持久/规模退化）；采纳独立编排组件 + 自有 SQLite |
 | 同日 22:40 | 定型为独立 module，父库零新增依赖；驱动 `modernc.org/sqlite` 支持 386 |
+| 2026-12-10 | 解除本地 replace，发布 v0.1.0；全套降 Go 1.20 / SQLite 锁 v1.31.1（Win7 SP1 + 386） |
+| 2026-12-10 | SDK 内置 `aggregate` 与双事件后，消费层入队入口明确为 `OnMessageOnce`（推荐）；`OnComplete` at-least-once 语义入文档 |
