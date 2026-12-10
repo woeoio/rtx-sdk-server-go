@@ -54,12 +54,16 @@ func ParseMessageContent(content string) (*model.Message, error) {
 		DisGroupRecv: splitSemiList(items["DisGroupRecv"]),
 	}
 	m.Mode, _ = strconv.ParseInt(items["Mode"], 10, 64)
+	m.DisGroupID, _ = strconv.ParseInt(items["DisGroupId"], 10, 64)
 	if sec, err := strconv.ParseInt(items["TimeSent"], 10, 64); err == nil {
 		m.TimeSent = time.Unix(sec, 0)
 	}
 
-	// encoding/xml 已把 &lt; 还原成 <；再 unescape 一次兼容双重转义的历史数据。
-	inner := html.UnescapeString(items["Content"])
+	// encoding/xml 已把外层 &lt; 还原成 <。是否在解析内层 RTXMsg 前再 unescape 一次，
+	// 必须分情况：正常解析时 stdxml 会正确解码正文里的 &lt;/&amp;，额外 unescape 会
+	// 把正文的 &lt; 提前变成裸 <，破坏内层 XML（构造消息含 < > & 时必现）；
+	// 只有内层 stdxml 失败、走正则兜底时，KEY 里的双重转义（&amp;gt; 等）才需要 unescape。
+	inner := items["Content"]
 	if inner != "" {
 		var msg rtxMsgDocument
 		if err := stdxml.Unmarshal([]byte(stripXMLDecl(inner)), &msg); err == nil {
@@ -71,7 +75,9 @@ func ParseMessageContent(content string) (*model.Message, error) {
 				m.Attachments = append(m.Attachments, attachmentFromNode(node, model.AttachmentImg))
 			}
 		} else {
-			// 容错：部分历史消息的 KEY 属性含未转义引号，XML 解析会失败，退到正则抽取。
+			// 容错：部分历史消息的 KEY 属性含未转义引号，XML 解析会失败，退到正则抽取；
+			// 此时先 unescape 一次，兼容真机 KEY 的 &amp;gt; / &amp;lt; 双重转义。
+			inner = html.UnescapeString(inner)
 			m.Text = regexTxt.FindString(inner)
 			m.Attachments = attachmentsByRegex(inner)
 		}

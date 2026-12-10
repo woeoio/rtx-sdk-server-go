@@ -16,6 +16,8 @@
 //     在 STA 线程解析 IDispatch 参数后，再投递给业务 goroutine。
 //  5. 文件获取双通道。filefetch（主力）：消息附件 FID → RTX 安装目录物理复制，无 COM、
 //     不占独占对象；filemon（可选/回退）：官方 SDK DownloadFile。消费者按需选择，默认前者。
+//  6. 构造与解析对称。immsg（纯 Go）构造 RTXMsg/RTXCData 报文与回执，xml 解析收到的报文；
+//     消息类型常量见 model.MsgType*。移植自 VB6 参考实现，映射见 docs/07。
 //
 // 典型用法（完整可运行示例见 examples/message-monitor/main.go）
 //

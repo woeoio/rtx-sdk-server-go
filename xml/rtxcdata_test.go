@@ -41,6 +41,22 @@ const fileMessageSample = `<RTXCData>
     <Item Key="Title" Type="String">&lt;附件: Config.bas&gt;</Item>
 </RTXCData>`
 
+// TestParseTextWithXMLSpecialChars 回归：正文含 < > & 时，正常内层 XML 解析
+// 不应被多余的 html.UnescapeString 破坏（immsg 构造消息场景必现）。
+func TestParseTextWithXMLSpecialChars(t *testing.T) {
+	content := `<RTXCData><Item Key="Mode" Type="Long">0</Item>` +
+		`<Item Key="Content" Type="String">` +
+		`&lt;RTXMsg Ver="1.0"&gt;&lt;Content&gt;&lt;Txt&gt;你好 &amp;lt;RTX&amp;gt; &amp;amp; 引号&lt;/Txt&gt;` +
+		`&lt;/Content&gt;&lt;/RTXMsg&gt;</Item></RTXCData>`
+	m, err := ParseMessageContent(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Text != `你好 <RTX> & 引号` {
+		t.Errorf("Text=%q want %q", m.Text, `你好 <RTX> & 引号`)
+	}
+}
+
 func TestParseMessageContentText(t *testing.T) {
 	m, err := ParseMessageContent(textMessageSample)
 	if err != nil {

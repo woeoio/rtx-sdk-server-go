@@ -2,7 +2,8 @@
 
 > 状态：**全部对象域已实现**（2026-12-10）。Go 1.20 / 386+amd64 构建、vet、单测、race 全过。
 > RTX 真机端到端已验证：文本收发、老化零丢、退避重连、附件解析与物理落盘、双事件去重（见 `rtx-sdk-smoketest`）。
-> 文件获取主力通道 `filefetch`、异步编排 module `filequeue`、消息合批 `aggregate` 均已可用。
+> 文件获取主力通道 `filefetch`、异步编排 module `filequeue`、消息合批 `aggregate`、
+> 报文构造与回执 `immsg` 均已可用。
 
 腾讯通 RTX Server SDK 的 **Go 语言完整包装库**，基于 [`github.com/woeoio/go-com`](../../go/go-com)。
 目标是把官方 COM 接口变成纯 Go API，让任何 Go 项目 `import` 即可使用 RTX 服务端能力。
@@ -70,6 +71,7 @@
 | `root/` | `IRTXSAPIRootObj` / `RootObj2`：对象工厂 + Login/SendIM/组织管理入口 |
 | `app/` | `IRTXSAPIObj`：消息监控应用（注册/启动/重连 + 双事件 OnMessage/OnMessageOnce + OnAppStop） |
 | `aggregate/` | 消息合批：多批 `OnRecvMessage` → 一条完整消息（事件 2 的引擎），无 COM 依赖 |
+| `immsg/` | **构造消息 / 回执**：RTXMsg XML + RTXCData 报文构造、Ack 复用会话 Key、`MsgType` 常量见 `model/`；纯 Go 无 COM，移植自 VB6 `RtxMsgData.bas`（见 `docs/07`） |
 | `filemon/` | `IRTXSAPIFileTransferMonitor`：官方文件监控 + DownloadFile + 三个事件（**可选/回退**） |
 | `filefetch/` | **主力文件获取**：消息附件 FID → RTX 安装目录物理复制，无 COM 依赖（推荐） |
 | `sms/` | `IRTXSAPISmsObj`：短信收发 |
@@ -82,7 +84,7 @@
 | `xml/` | RTXCData 及各 XML 字串（`xml_*.md`）解析 |
 | `install/` | 注册表探测 RTX 服务端安装目录：`HKLM\SOFTWARE\Tencent\RTXServer\INSTALLDIR`；找不到返回 `ErrInstallDirNotFound`（无默认路径回退，调用方拒绝启动）|
 | `examples/` | 最小接入示例；常驻监控/真机烟测见 `../rtx-sdk-smoketest/` |
-| `docs/` | 01 架构边界、02 对象映射、03 集成指南、04 文件获取真相源、05 差异台账（已归档）、06 filequeue 设计 |
+| `docs/` | 01 架构边界、02 对象映射、03 集成指南、04 文件获取真相源、05 差异台账（已归档）、06 filequeue 设计、07 VB6 参考实现移植映射 |
 
 ## 硬约束（改动前必读）
 

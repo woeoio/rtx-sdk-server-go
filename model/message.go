@@ -24,6 +24,9 @@ type Message struct {
 	ImMessageID string
 	// DisGroupRecv 是 <Item Key="DisGroupRecv"> 的当批接收人列表（群聊分批用，非全量）。
 	DisGroupRecv []string
+	// DisGroupID 是 <Item Key="DisGroupId"> 的群聊 ID（Mode=4 时有效）。
+	// VB6 RtxMsgData.bas 在构造群消息/回执时必填此字段，否则客户端无法定位群窗口。
+	DisGroupID int64
 
 	Attachments []Attachment // 消息内嵌的 <File> / <Img>
 }
