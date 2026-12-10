@@ -17,14 +17,18 @@
 //  5. 文件获取双通道。filefetch（主力）：消息附件 FID → RTX 安装目录物理复制，无 COM、
 //     不占独占对象；filemon（可选/回退）：官方 SDK DownloadFile。消费者按需选择，默认前者。
 //
-// 典型用法（骨架，实现见后续阶段）
+// 典型用法（完整可运行示例见 examples/message-monitor/main.go）
 //
 //	cli, err := rtx.NewClient(rtx.Config{ServerPort: 8006, AppName: "myapp"})
 //	if err != nil { ... }
 //	defer cli.Close()
-//	app, err := cli.App()          // 消息监控对象
-//	app.OnMessage(func(m model.Message) { ... })
-//	app.Run(ctx)
+//	monitor, err := cli.App()      // 消息监控对象
+//	monitor.OnMessage(func(ctx context.Context, m *model.Message) { ... })
+//	monitor.Run(ctx)               // 必须在专用 goroutine 调用（内部 LockOSThread + STA 泵）
+//
+// 注意 OnMessage 回调签名是 func(context.Context, *model.Message)，回调在独立
+// goroutine 执行（不阻塞 STA 消息泵）；回调内如需取附件，用 filefetch.Fetch
+// 同步复制，或交给 filequeue 编排异步任务。
 //
 // 硬约束（来自 go-com 真机实测与 RTX-SDK-注册与重连避坑.md，改动前务必阅读）
 //
@@ -37,5 +41,8 @@
 //   - 文件监控对象全系统独占，第二个会踢掉第一个；DownloadFile 要求程序与 RTX 同机。
 //     故文件获取默认走 filefetch 物理复制，filemon 仅作回退。
 //
-// 当前状态：目录与 API 契约骨架，实现 TODO。详见 README.md 与 docs/。
+// 当前状态：全部对象域已实现；Go 1.20 / 386+amd64 构建、vet、单测、race 均通过。
+// 尚未在 RTX 真机做端到端连通验证（事件 GUID、路径探测、附件落盘需现场确认）。
+// 版本约束：go 1.20（最后支持 Win7 SP1 的工具链），sqlite 锁定 v1.31.1。
+// 详见 README.md 与 docs/。
 package rtx

@@ -1,6 +1,8 @@
 # rtx-sdk-server-go
 
-> 状态：**目录与 API 契约骨架**（2026-12-09 搭建）。实现 TODO，见各包内注释与 docs/。
+> 状态：**全部对象域已实现**（2026-12-10）。Go 1.20 / 386+amd64 构建、vet、单测、race 全过；
+> 尚未在 RTX 真机做端到端连通验证（事件 GUID、路径探测、附件落盘需现场确认）。
+> 文件获取主力通道 `filefetch` 与独立异步编排 module `filequeue` 均已可用。
 
 腾讯通 RTX Server SDK 的 **Go 语言完整包装库**，基于 [`github.com/woeoio/go-com`](../../go/go-com)。
 目标是把官方 COM 接口变成纯 Go API，让任何 Go 项目 `import` 即可使用 RTX 服务端能力。
@@ -93,15 +95,44 @@
   故文件获取默认走 `filefetch` 物理复制，`filemon` 仅作回退。
 - **脚本一律 Python，包管理 pnpm，Go 版本用 `g` 管理**（项目约定）。
 
+## 版本与环境约束
+
+- **Go 1.20**：Go 1.21 起最低要求 Win10/Server2016，**1.20 是最后支持 Win7 SP1 的版本**。
+  必须用 Go 1.20.x 工具链编译（本机 `D:/pro/gvm/versions/1.20`，由 `g` 管理），编译产物才兼容 Win7。
+- **GOARCH=386**：RTX Server SDK 是 32 位 COM 组件；本库的amd64 构建用于开发期类型检查，
+  真机部署一律 386。
+- `filequeue` 是**独立 module**，SQLite 依赖（`modernc.org/sqlite v1.31.1`）只在子模块，
+  父库 `go.mod` 零新增依赖。v1.31.1 是最后一个既提供 `sqlite_windows_386.go`、又不依赖
+  Go 1.21 `runtime.Pinner` 的版本，**不要升级**。
+
 ## 开发
 
+本库与 `go-com` 均已按语义版本发布到 GitHub，`go.mod` 无本地 replace，可直接 `go get`：
+
 ```bash
-# 开发期 go.mod 用 replace 指向本地 go-com（../../go/go-com）
+go get github.com/woeoio/rtx-sdk-server-go@latest
+
+# 在库目录内验证（Go 1.20 工具链，GOTOOLCHAIN=local 防止漂移）
+go build ./...
 GOARCH=386 go build ./...
-GOARCH=386 go test ./...
+go vet ./...
+go test ./...
+
+# 独立编排 module
+cd filequeue && go test ./... && GOARCH=386 go test ./...
 ```
 
-发布到 GitHub / 公网前，把 `go.mod` 里的 `replace` 去掉，改为正式版本号。
+## 投用前检查（真机未验证项）
+
+代码层已就绪，但以下需在有 RTX Server 的环境现场确认，确认前不要按"已验证"对外承诺：
+
+1. **消息事件端到端**：`rtxcli.exe` 发一条消息，确认 `OnRecvMessage` 能解析出 `model.Message`
+   （事件 IID/DISPID 来自实测与官方 TypeLib，但本包装层尚未跑通完整链路）。
+2. **安装目录探测**：`install.Detect()` 的注册表路径在本机实际值，UNC 共享场景 `filefetch` 的读写权限。
+3. **附件落盘**：`filefetch.Fetch` 从 `Files\Common\{fid[:2]}\{FID}.dat` 复制成功，MD5 自算一致。
+4. **纯上传是否产生 `<File>` 消息**：决定 `filefetch` 是否覆盖所有附件场景。
+5. **FID 与 FileKey 同一性**：`docs/04` 标记为"待真机确认"。
+6. **AppGUID / AppName**：正式部署必须换成自己申请的值，勿用示例值 `RTXSTestApp`。
 
 ## 相关文档
 
@@ -109,4 +140,6 @@ GOARCH=386 go test ./...
 - `docs/02-SDK对象映射表.md`
 - `docs/03-消费者集成指南.md`
 - **`docs/04-文件获取-物理复制定型方案.md`** —— 文件获取主题的真相源（证据链 + 可执行细节 + 决策时间线）
+- `docs/05-文档与代码差异清单.md`
+- `docs/06-filequeue-编排组件设计.md` —— 独立异步编排组件（自有 SQLite 任务表 + 有界 worker）
 - 上游设计：`../viim/ai/007~011`、`../RTX-SDK-注册与重连避坑.md`

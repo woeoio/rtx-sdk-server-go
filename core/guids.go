@@ -21,15 +21,9 @@ const (
 	DispIDAppStop     int32 = 2 // OnAppStop(int iCode)
 )
 
-// IRTXSAPIFileTransferMonitor 事件的 DISPID。
-// TODO(实现期): 在真机用 sink.Discover 从 TypeLib 反查确认这三个值——
-// 官方事件名 OnFileUploaded / OnDownloadComplete / OnDownloadFail 已确认，
-// 但 DISPID 未实测，不得凭顺序假定。
-const (
-	DispIDFileUploaded   int32 = 0 // OnFileUploaded(BSTR, VARIANT_BOOL* out)
-	DispIDDownloadDone   int32 = 0 // OnDownloadComplete()
-	DispIDDownloadFailed int32 = 0 // OnDownloadFail(int iCode)
-)
+// IRTXSAPIFileTransferMonitor 的三个事件（OnFileUploaded / OnDownloadComplete /
+// OnDownloadFail）的 DISPID 未硬编码：filemon.subscribe 在运行时用 sink.Discover
+// 从 TypeLib 按事件名反查，避免凭顺序假定未实测的常量。
 
 // SDK 错误码（VB6 Err.Number，历史源码实测）。
 const (
