@@ -23,17 +23,22 @@
 //	if err != nil { ... }
 //	defer cli.Close()
 //	monitor, err := cli.App()      // 消息监控对象
-//	monitor.OnMessage(func(ctx context.Context, m *model.Message) { ... })
+//	monitor.OnMessageOnce(func(ctx context.Context, m *model.Message) { ... }) // 事件2：完整消息（推荐）
+//	monitor.OnMessage(func(ctx context.Context, m *model.Message) { ... })     // 事件1：原始每批
 //	monitor.Run(ctx)               // 必须在专用 goroutine 调用（内部 LockOSThread + STA 泵）
 //
-// 注意 OnMessage 回调签名是 func(context.Context, *model.Message)，回调在独立
-// goroutine 执行（不阻塞 STA 消息泵）；回调内如需取附件，用 filefetch.Fetch
-// 同步复制，或交给 filequeue 编排异步任务。
+// 两个消息事件（回调签名均为 func(context.Context, *model.Message)，在独立 goroutine
+// 执行，不阻塞 STA 泵）：
+//   - OnMessageOnce（事件 2，推荐）：SDK 内置 aggregate 按消息 ID 合并所有批次后，
+//     一条消息只回调一次，m.Receivers 是全量去重接收人。消息监控/入库直接用它，
+//     一次入库、无需自己判重。
+//   - OnMessage（事件 1）：每批 OnRecvMessage 一次，m.Receivers 只是当批约 25 人；
+//     需要逐批处理时用。回调内如需取附件，用 filefetch.Fetch 或 filequeue 编排。
 //
-// 消息去重（关键真机坑）：RTX 对超 25 人的群聊会把同一条消息拆成多批 OnRecvMessage，
-// 各批 Key/正文相同、仅接收人不同。消费层必须用 m.DedupKey()（优先 im_message_id，
-// Mode=4 时回退 Title）做幂等，并在命中重复批次时合并当批 m.Receivers——不要按 Key 去重，
-// 也不要整条丢弃重复批次。详见 docs/04 §5.5。
+// 消息去重（关键真机坑）：RTX 对超 25 人的群聊把同一条消息拆成多批（480 人拆 18 批），
+// 各批 Key/正文相同、仅接收人不同。事件 2 已在库内完成合并；若用事件 1 自行处理，
+// 必须按 m.DedupKey()（优先 im_message_id，Mode=4 回退 Title）幂等入库并合并每批
+// m.Receivers——不要按 Key 去重，也不要整条丢弃重复批次。详见 docs/04 §5.5 / §5.6。
 //
 // 硬约束（来自 go-com 真机实测与 RTX-SDK-注册与重连避坑.md，改动前务必阅读）
 //

@@ -13,14 +13,24 @@ import (
 	oleutil "github.com/go-ole/go-ole/oleutil"
 	"github.com/woeoio/go-com/sink"
 
+	"github.com/woeoio/rtx-sdk-server-go/aggregate"
 	"github.com/woeoio/rtx-sdk-server-go/core"
 	"github.com/woeoio/rtx-sdk-server-go/model"
 	"github.com/woeoio/rtx-sdk-server-go/xml"
 )
 
-// OnMessage 是业务侧接收消息的回调。参数由 STA 线程解析成 model.Message 后才投递，
-// 业务回调在自己的 goroutine 执行，可安全做入库 / 落盘等耗时操作，不阻塞 STA 泵。
+// OnMessage 是"原始消息"回调（事件 1）：OnRecvMessage 每触发一批就调用一次。
+// 参数由 STA 线程解析成 model.Message 后才投递，业务回调在自己的 goroutine 执行，
+// 可安全做入库 / 落盘等耗时操作，不阻塞 STA 泵。
+// 注意：群聊超 25 人时同一条消息会分批触发多次，Receivers 只是当批约 25 人。
 type OnMessage func(ctx context.Context, m *model.Message)
+
+// OnMessageOnce 是"完整消息"回调（事件 2）：SDK 内部按消息 ID 合并所有批次后，
+// 每条消息只调用一次，Receivers/DisGroupRecv 是合并去重后的全量接收人。
+// 这是消息监控 / 入库场景 recommended 的事件——一条群消息只投递一次且收件人完整，
+// 对应 VB6 cRtxMsgMonitor.OnRecvMsgOnce，但接收人是全量而非第一批的 25 人。
+// 回调在独立 goroutine 执行。建议在 Run 前注册。
+type OnMessageOnce = aggregate.OnComplete
 
 // OnStopped 在 OnAppStop 触发时通知业务层降级（iCode 是 SDK 退出码）。
 type OnStopped func(iCode int64)
@@ -28,8 +38,10 @@ type OnStopped func(iCode int64)
 // App 是 IRTXSAPIObj 的 Go 包装。
 // 注册生命周期、重连、事件线程亲和、StartApp 配额全部由 core.Session 统一实现。
 type App interface {
-	// OnMessage 注册消息回调（建议在 Run 前调用）。
+	// OnMessage 注册原始消息回调（事件 1，每批一次；建议在 Run 前调用）。
 	OnMessage(cb OnMessage)
+	// OnMessageOnce 注册完整消息回调（事件 2，每消息一次，接收人全量；建议在 Run 前调用）。
+	OnMessageOnce(cb OnMessageOnce)
 	// OnStopped 注册应用停止回调。
 	OnStopped(cb OnStopped)
 	// Run 启动监控并阻塞；必须在专用 goroutine 调用。
@@ -51,6 +63,13 @@ type Options struct {
 	Parser func(string) (*model.Message, error)
 	// Logf 可选日志回调。
 	Logf func(string, ...any)
+
+	// AggregateQuietPeriod 完整消息（事件 2）的静默窗口，默认 200ms；见 aggregate.Options。
+	// AggregateFlushOnNewKey 收到不同消息时立即冲刷上一条（VB6 零延迟语义），默认 false。
+	// AggregateMaxReceivers 单条完整消息最大接收人数，0 不限。
+	AggregateQuietPeriod   time.Duration
+	AggregateFlushOnNewKey bool
+	AggregateMaxReceivers  int
 }
 
 type app struct {
@@ -58,11 +77,13 @@ type app struct {
 	opts   Options
 	parser func(string) (*model.Message, error)
 	logf   func(string, ...any)
+	agg    *aggregate.Aggregator
 
-	mu        sync.RWMutex
-	onMessage OnMessage
-	onStopped OnStopped
-	runCtx    context.Context
+	mu            sync.RWMutex
+	onMessage     OnMessage
+	onMessageOnce OnMessageOnce
+	onStopped     OnStopped
+	runCtx        context.Context
 }
 
 // New 基于会话创建消息监控对象，并注册 STA 事件解析回调。
@@ -84,7 +105,14 @@ func New(opts Options) (App, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
+	// 完整消息聚合器：内部缓冲多批、合并接收人、静默窗口到期只投递一次完整事件。
 	a := &app{s: opts.Session, opts: opts, parser: opts.Parser, logf: logf}
+	a.agg = aggregate.New(aggregate.Options{
+		QuietPeriod:   opts.AggregateQuietPeriod,
+		FlushOnNewKey: opts.AggregateFlushOnNewKey,
+		MaxReceivers:  opts.AggregateMaxReceivers,
+		Logf:          func(f string, args ...any) { logf("app: "+f, args...) },
+	})
 
 	opts.Session.AddRawHandler(a.handleRaw)
 	opts.Session.AddStopHandler(func(iCode int64) {
@@ -148,11 +176,21 @@ func (a *app) handleRaw(e sink.Event) {
 	a.mu.RLock()
 	cb, ctx := a.onMessage, a.runCtx
 	a.mu.RUnlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 事件 1：原始消息，每批都投递（群聊分批时会多次）。
 	if cb != nil {
-		if ctx == nil {
-			ctx = context.Background()
-		}
 		go cb(ctx, m)
+	}
+	// 事件 2：把这一批喂给聚合器；同消息的多批会被合并，静默窗口到期后
+	// 只投递一次带全量接收人的完整消息。仅在注册了 OnMessageOnce 时才聚合，
+	// 避免无人订阅时白白维护缓冲计时器。
+	a.mu.RLock()
+	hasOnce := a.onMessageOnce != nil
+	a.mu.RUnlock()
+	if hasOnce {
+		a.agg.Add(ctx, m)
 	}
 }
 
@@ -173,6 +211,15 @@ func (a *app) OnMessage(cb OnMessage) {
 	a.mu.Unlock()
 }
 
+// OnMessageOnce 注册完整消息回调。注册后聚合器开始缓冲；Register 后到达的
+// 每一批都会进入聚合，静默窗口到期 / Close 时投递一次完整消息。
+func (a *app) OnMessageOnce(cb OnMessageOnce) {
+	a.mu.Lock()
+	a.onMessageOnce = cb
+	a.mu.Unlock()
+	a.agg.OnComplete(cb)
+}
+
 func (a *app) OnStopped(cb OnStopped) {
 	a.mu.Lock()
 	a.onStopped = cb
@@ -183,6 +230,8 @@ func (a *app) Run(ctx context.Context) error {
 	a.mu.Lock()
 	a.runCtx = ctx
 	a.mu.Unlock()
+	// 退出时冲刷仍在静默窗口内的最后一条消息，保证不漏。
+	defer a.agg.Close()
 	return a.s.Run(ctx)
 }
 

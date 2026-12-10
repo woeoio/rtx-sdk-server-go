@@ -5,6 +5,7 @@ package rtx
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/woeoio/rtx-sdk-server-go/app"
 	"github.com/woeoio/rtx-sdk-server-go/auth"
@@ -56,6 +57,12 @@ type Config struct {
 	// Sender / MsgType 供 App.SendMessage 使用；Sender 留空则由服务端按注册应用填充。
 	Sender  string
 	MsgType string
+
+	// 完整消息事件（App.OnMessageOnce，见 aggregate 包）的聚合参数，可选：
+	// AggregateQuietPeriod 静默窗口默认 200ms；FlushOnNewKey 默认 false；MaxReceivers 默认不限。
+	AggregateQuietPeriod   time.Duration
+	AggregateFlushOnNewKey bool
+	AggregateMaxReceivers  int
 }
 
 // applyDefaults 用 SDK 示例默认值补齐未设置的字段，让 rtx.Config{} 也能跑通示例。
@@ -155,10 +162,13 @@ func (c *Client) App() (app.App, error) {
 	defer c.mu.Unlock()
 	if c.appObj == nil {
 		a, err := app.New(app.Options{
-			Session: c.session,
-			Sender:  c.cfg.Sender,
-			MsgType: c.cfg.MsgType,
-			Logf:    c.cfg.Logf, // 解析异常必须可见，否则 OnRecvMessage 解析失败会静默吞消息
+			Session:                c.session,
+			Sender:                 c.cfg.Sender,
+			MsgType:                c.cfg.MsgType,
+			Logf:                   c.cfg.Logf, // 解析异常必须可见，否则 OnRecvMessage 解析失败会静默吞消息
+			AggregateQuietPeriod:   c.cfg.AggregateQuietPeriod,
+			AggregateFlushOnNewKey: c.cfg.AggregateFlushOnNewKey,
+			AggregateMaxReceivers:  c.cfg.AggregateMaxReceivers,
 		})
 		if err != nil {
 			return nil, err
