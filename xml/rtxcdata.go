@@ -22,7 +22,10 @@ import (
 // 其中 Content 项内部是转义的 RTXMsg XML，<Txt> 是正文，<Obj> 下是 <File>/<Img>。
 // 官方 XML 声明 encoding="GB2312"，但 go-ole 已把 BSTR 转成 UTF-8，这里去掉声明后按 UTF-8 解析。
 func ParseMessageContent(content string) (*model.Message, error) {
-	trimmed := stripXMLDecl(strings.TrimSpace(content))
+	// RTX 客户端发送带附件的消息时，会在 <Txt> 正文里插入控制字符（真机抓到 U+0018=CAN
+	// 作为文件名/正文分隔符）。encoding/xml 拒绝一切 C0 控制字符（除 TAB/LF/CR），
+	// 会导致整段 RTXCData 解析失败、消息被静默丢弃。这里先剔除，再交给标准库。
+	trimmed := stripXMLDecl(strings.TrimSpace(sanitizeXMLControls(content)))
 	if trimmed == "" {
 		return nil, errors.New("xml: Content 为空")
 	}
@@ -81,7 +84,7 @@ func ParseMessageContent(content string) (*model.Message, error) {
 //	<UploadFileInfo FileID="..." FileKey="..." FileName="..." FileSize="1682"
 //	  FileUploadTime="1775285204" FileSender="Dong" FileReceivers="hunter" />
 func ParseUploadFileInfo(raw string) (*model.UploadedFile, error) {
-	trimmed := stripXMLDecl(strings.TrimSpace(raw))
+	trimmed := stripXMLDecl(strings.TrimSpace(sanitizeXMLControls(raw)))
 	if trimmed == "" {
 		return nil, errors.New("xml: UploadFileInfo 为空")
 	}
@@ -162,6 +165,19 @@ var (
 
 func stripXMLDecl(s string) string {
 	return strings.TrimSpace(regexXMLDecl.ReplaceAllString(s, ""))
+}
+
+// sanitizeXMLControls 剔除 XML 1.0 不允许的 C0 控制字符，仅保留 TAB(0x09)/LF(0x0A)/CR(0x0D)。
+// 真机证据：RTX 客户端发带附件消息时 <Txt> 里夹带 U+0018(CAN)，
+// encoding/xml 会据此判定整份文档非法（invalid character entity / control character），
+// 导致 app.handleRaw 解析失败。控制字符只出现在正文展示位，剔除不影响 Key/FID 等结构字段。
+func sanitizeXMLControls(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // splitSemiList 把 "a;b;c;" 拆成去空的字符串列表。

@@ -158,6 +158,7 @@ func (c *Client) App() (app.App, error) {
 			Session: c.session,
 			Sender:  c.cfg.Sender,
 			MsgType: c.cfg.MsgType,
+			Logf:    c.cfg.Logf, // 解析异常必须可见，否则 OnRecvMessage 解析失败会静默吞消息
 		})
 		if err != nil {
 			return nil, err
