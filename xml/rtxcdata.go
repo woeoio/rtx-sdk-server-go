@@ -43,13 +43,15 @@ func ParseMessageContent(content string) (*model.Message, error) {
 		items[item.Key] = strings.TrimSpace(item.Value)
 	}
 	m := &model.Message{
-		Key:       items["Key"],
-		MsgType:   items["MsgType"],
-		Title:     items["Title"],
-		Initiator: items["Initiator"],
-		Sender:    items["Sender"],
-		Receivers: splitSemiList(items["Receivers"]),
-		Content:   content, // 保留 SDK 原文，便于排查
+		Key:          items["Key"],
+		MsgType:      items["MsgType"],
+		Title:        items["Title"],
+		Initiator:    items["Initiator"],
+		Sender:       items["Sender"],
+		Receivers:    splitSemiList(items["Receivers"]),
+		Content:      content, // 保留 SDK 原文，便于排查
+		ImMessageID:  items["im_message_id"],
+		DisGroupRecv: splitSemiList(items["DisGroupRecv"]),
 	}
 	m.Mode, _ = strconv.ParseInt(items["Mode"], 10, 64)
 	if sec, err := strconv.ParseInt(items["TimeSent"], 10, 64); err == nil {

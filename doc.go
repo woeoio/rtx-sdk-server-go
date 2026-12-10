@@ -30,6 +30,11 @@
 // goroutine 执行（不阻塞 STA 消息泵）；回调内如需取附件，用 filefetch.Fetch
 // 同步复制，或交给 filequeue 编排异步任务。
 //
+// 消息去重（关键真机坑）：RTX 对超 25 人的群聊会把同一条消息拆成多批 OnRecvMessage，
+// 各批 Key/正文相同、仅接收人不同。消费层必须用 m.DedupKey()（优先 im_message_id，
+// Mode=4 时回退 Title）做幂等，并在命中重复批次时合并当批 m.Receivers——不要按 Key 去重，
+// 也不要整条丢弃重复批次。详见 docs/04 §5.5。
+//
 // 硬约束（来自 go-com 真机实测与 RTX-SDK-注册与重连避坑.md，改动前务必阅读）
 //
 //   - 必须 GOARCH=386 编译：RTX Server SDK 是 32 位 COM 组件。
@@ -42,7 +47,9 @@
 //     故文件获取默认走 filefetch 物理复制，filemon 仅作回退。
 //
 // 当前状态：全部对象域已实现；Go 1.20 / 386+amd64 构建、vet、单测、race 均通过。
-// 尚未在 RTX 真机做端到端连通验证（事件 GUID、路径探测、附件落盘需现场确认）。
+// RTX 真机端到端已验证：文本收发、老化零丢、OnAppStop/同 GUID 互踢后退避重连、
+// 附件消息解析与物理落盘（详见 rtx-sdk-smoketest/README.md）。
+// 尚未真机覆盖：正式 AppGUID/AppName、Win7 实机、FID↔FileKey 同一性。
 // 版本约束：go 1.20（最后支持 Win7 SP1 的工具链），sqlite 锁定 v1.31.1。
 // 详见 README.md 与 docs/。
 package rtx
