@@ -40,6 +40,13 @@
 // 必须按 m.DedupKey()（优先 im_message_id，Mode=4 回退 Title）幂等入库并合并每批
 // m.Receivers——不要按 Key 去重，也不要整条丢弃重复批次。详见 docs/04 §5.5 / §5.6。
 //
+// 事件选择速查（供 AI / 新消费者直接判断）：
+//   - 入库、消息监控、全文索引、附件落盘、SSE 广播 → 用 OnMessageOnce：一次回调就是一条完整消息，
+//     m.Receivers 已是全量，无需自己按 DedupKey() 判重；
+//   - 逐批回执 / 按批 ACK / 不等静默窗口的极致实时 → 用 OnMessage：必须自己按 DedupKey() 幂等，
+//     并合并每批 m.Receivers，命中重复批次时不要整条丢弃。
+//   - 拿不准就选 OnMessageOnce，它不会漏接收人。完整决策表见 docs/03「事件选择决策表」。
+//
 // 硬约束（来自 go-com 真机实测与 RTX-SDK-注册与重连避坑.md，改动前务必阅读）
 //
 //   - 必须 GOARCH=386 编译：RTX Server SDK 是 32 位 COM 组件。
