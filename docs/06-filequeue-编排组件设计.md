@@ -38,7 +38,7 @@ CGO 驱动在 386 下需要 32 位 gcc，不可用；且 1.31.1 是最后一个�
 ## 三、协作关系（谁调用谁）
 
 ```
-消费层 OnMessageOnce（事件 2，推荐）/ OnMessage（事件 1，逐批）
+消费层 OnMessageOnce（事件 2，标准档推荐）/ OnMessage（事件 1，逐批 / 零丢失档）
     │  回调在独立 goroutine（不阻塞 STA 泵）
     │  Enqueue(Task{FID, Key, Name, Size})   ← 一次 SQLite INSERT，毫秒级
     ▼
@@ -53,8 +53,9 @@ OnComplete(result)  回调消费层 → 消费层按 result.FID 批量 UPDATE �
 
 关键点：
 
-- 消息回调（推荐 `OnMessageOnce`，一条消息一次）里**只做入库 + Enqueue**，不做复制、不算 MD5；
-  回调在独立 goroutine 执行（不是 STA 线程），但仍应尽快返回。
+- 消息回调里**只做入库 + Enqueue**，不做复制、不算 MD5；回调在独立 goroutine 执行（不是 STA 线程），
+  但仍应尽快返回。标准档用 `OnMessageOnce`（一条消息一次）；零丢失档用 `OnMessage` 接原始批时，
+  回调内**先写持久化收件箱**再 Enqueue——Enqueue 失败不删收件箱行，重放补齐（见 `rtx-msg-monitor/DESIGN.md` §6.6）。
 - worker 数量有界（默认 4，可配），不会随消息量无限增长。
 - 完成回调在 worker goroutine 里同步调用；消费层回调应保持轻量（只写库），重活再自己开池。
 - `OnComplete` 是 **at-least-once**，消费层按 `result.FID` 幂等回写。
@@ -168,3 +169,4 @@ cd .. && go build ./... && GOARCH=386 go build ./... && go vet ./... && go test 
 | 同日 22:40 | 定型为独立 module，父库零新增依赖；驱动 `modernc.org/sqlite` 支持 386 |
 | 2026-12-10 | 解除本地 replace，发布 v0.1.0；全套降 Go 1.20 / SQLite 锁 v1.31.1（Win7 SP1 + 386） |
 | 2026-12-10 | SDK 内置 `aggregate` 与双事件后，消费层入队入口明确为 `OnMessageOnce`（推荐）；`OnComplete` at-least-once 语义入文档 |
+| 2026-12-10 | **修正"事件推荐"表述（不反转通用默认）**：全套文档（README / doc.go / aggregate/doc.go / docs/01,03,04,06）补充**可靠性分档**——标准档仍默认推荐 `OnMessageOnce`；新增**零丢失档**：要求"进程崩溃不丢一条"时必须用 `OnMessage` 接原始批 + 自建持久化收件箱（WAL+FULL）+ 复用 `aggregate.New/Aggregator` 合批、成功后删行。起因：`rtx-msg-monitor` 十次修订拍板"消息 100% 落库"，`OnMessageOnce` 的 200ms 内存聚合窗口不满足；SDK 文档原文把"入库一律 OnMessageOnce"写成无条件默认，易误导零丢失场景消费者。范例指向 `rtx-msg-monitor/DESIGN.md` §5.0/§6.6 |

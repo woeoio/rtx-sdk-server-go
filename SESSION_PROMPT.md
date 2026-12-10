@@ -70,8 +70,9 @@
     `sink.Discover` 运行时反查。filefetch 不依赖此事件，无此问题。
 11. **群聊 25 人分批 + 双事件**：480 人群拆 18 批 `OnRecvMessage`，各批 Key/ImMessageID/正文相同、
     Receivers/DisGroupRecv 不同。去重键是 `Message.DedupKey()`（im_message_id → Mode=4 的 Title → Key），
-    **不能用 Key**。`app.OnMessage` 每批一次；`app.OnMessageOnce` 由库内 `aggregate` 合并后一条消息一次、
-    接收人全量（推荐）。回调都在独立 goroutine，不阻塞 STA 泵；事件 2 默认 200ms 静默窗口，退出时冲刷。
+    **不能用 Key**。`app.OnMessage` 每批一次（零丢失档用：落收件箱 + 复用 aggregate）；`app.OnMessageOnce`
+    由库内 `aggregate` 合并后一条消息一次、接收人全量（标准档推荐）。回调都在独立 goroutine，不阻塞 STA 泵；
+    事件 2 默认 200ms 静默窗口，退出时冲刷。详见 `docs/03` 事件选择决策表。
 12. **KEY 极乱 + XML 控制字符**：KEY 实测含空格/反斜杠/`&amp;gt;`/反引号，FID 才是稳定 UUID v4；
     正文出现过 `U+0018` 导致 `encoding/xml` 解析失败，由 `xml.sanitizeXMLControls` 剔除 C0（保留 \t\n\r）。
     `app.New` 必须透传 `Logf`，否则解析错误静默吞消息。

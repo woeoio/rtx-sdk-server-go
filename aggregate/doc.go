@@ -10,8 +10,12 @@
 // 对应 VB6 的 cRtxMsgMonitor.OnRecvMsgOnce 事件，但接收人是全量而非第一批的 25 人。
 //
 // 与 app 层的关系：app.OnMessage 是"事件 1"（原始、每批都调），
-// app.OnMessageOnce 是"事件 2"（本包产出、每消息一次）。两者并行投递，消费层按需选用：
-//   - 消息监控/入库：用 OnMessageOnce，一条消息只入库一次且接收人完整；
+// app.OnMessageOnce 是"事件 2"（本包产出、每消息一次）。两者并行投递，消费层先定可靠性档位再选：
+//   - 标准档（默认）：消息监控/入库用 OnMessageOnce，一条消息只入库一次且接收人完整；
+//     注意它的聚合缓冲在本进程内存，硬崩溃会丢静默窗口内尚未回调的消息；
+//   - 零丢失档（崩溃也不丢一条）：用 OnMessage 接原始批，回调内立即落持久化收件箱再返回，
+//     然后自行 New(opts) 一个本包 Aggregator（Add/OnComplete/Close）合批落库、成功后删收件箱行。
+//     自建实例与 app 内置实例互不干扰。范例见 rtx-msg-monitor 的 inbox.db；
 //   - 需要逐批处理的场景（如按批回执）：用 OnMessage。
 //
 // 触发语义：默认"静默窗口"——某条消息最后一批到达后 QuietPeriod 内无新批次即认为齐了。

@@ -25,29 +25,35 @@
 //	if err != nil { ... }
 //	defer cli.Close()
 //	monitor, err := cli.App()      // 消息监控对象
-//	monitor.OnMessageOnce(func(ctx context.Context, m *model.Message) { ... }) // 事件2：完整消息（推荐）
-//	monitor.OnMessage(func(ctx context.Context, m *model.Message) { ... })     // 事件1：原始每批
+//	monitor.OnMessageOnce(func(ctx context.Context, m *model.Message) { ... }) // 事件2：完整消息（标准档推荐）
+//	monitor.OnMessage(func(ctx context.Context, m *model.Message) { ... })     // 事件1：原始每批（零丢失档用）
 //	monitor.Run(ctx)               // 必须在专用 goroutine 调用（内部 LockOSThread + STA 泵）
 //
 // 两个消息事件（回调签名均为 func(context.Context, *model.Message)，在独立 goroutine
 // 执行，不阻塞 STA 泵）：
-//   - OnMessageOnce（事件 2，推荐）：SDK 内置 aggregate 按消息 ID 合并所有批次后，
+//   - OnMessageOnce（事件 2，标准档推荐）：SDK 内置 aggregate 按消息 ID 合并所有批次后，
 //     一条消息只回调一次，m.Receivers 是全量去重接收人。消息监控/入库直接用它，
-//     一次入库、无需自己判重。
+//     一次入库、无需自己判重。但聚合缓冲在进程内存，硬崩溃会丢窗口内未回调消息。
 //   - OnMessage（事件 1）：每批 OnRecvMessage 一次，m.Receivers 只是当批约 25 人；
-//     需要逐批处理时用。回调内如需取附件，用 filefetch.Fetch 或 filequeue 编排。
+//     需要逐批处理、或要求"崩溃零丢失"时用（回调内立即落持久化收件箱，再复用 aggregate
+//     合批落库）。回调内如需取附件，用 filefetch.Fetch 或 filequeue 编排。
 //
 // 消息去重（关键真机坑）：RTX 对超 25 人的群聊把同一条消息拆成多批（480 人拆 18 批），
 // 各批 Key/正文相同、仅接收人不同。事件 2 已在库内完成合并；若用事件 1 自行处理，
 // 必须按 m.DedupKey()（优先 im_message_id，Mode=4 回退 Title）幂等入库并合并每批
 // m.Receivers——不要按 Key 去重，也不要整条丢弃重复批次。详见 docs/04 §5.5 / §5.6。
 //
-// 事件选择速查（供 AI / 新消费者直接判断）：
-//   - 入库、消息监控、全文索引、附件落盘、SSE 广播 → 用 OnMessageOnce：一次回调就是一条完整消息，
-//     m.Receivers 已是全量，无需自己按 DedupKey() 判重；
+// 事件选择速查（供 AI / 新消费者直接判断）——先定可靠性档位：
+//   - 标准档（默认，推荐）：入库、消息监控、全文索引、附件落盘、SSE 广播 → 用 OnMessageOnce：
+//     一次回调就是一条完整消息，m.Receivers 已是全量，无需自己按 DedupKey() 判重。
+//     代价：聚合缓冲是进程内存态，硬崩溃最多丢 ~200ms 静默窗口内尚未回调的消息。
+//   - 零丢失档（要求"进程崩溃也不丢一条"）→ 用 OnMessage 接原始批：回调内立即落本地
+//     持久化收件箱（WAL + synchronous=FULL）再返回；消费侧复用 aggregate.New/Aggregator
+//     的 Add/OnComplete/Close 合批落库，成功后删收件箱行。范例：rtx-msg-monitor 的 inbox.db
+//     （DESIGN.md §5.0 / §6.6）。注意：不能指望 OnMessageOnce 满足零丢失——聚合在内存里。
 //   - 逐批回执 / 按批 ACK / 不等静默窗口的极致实时 → 用 OnMessage：必须自己按 DedupKey() 幂等，
 //     并合并每批 m.Receivers，命中重复批次时不要整条丢弃。
-//   - 拿不准就选 OnMessageOnce，它不会漏接收人。完整决策表见 docs/03「事件选择决策表」。
+//   - 拿不准且无零丢失要求就选 OnMessageOnce，它不会漏接收人。完整决策表见 docs/03「事件选择决策表」。
 //
 // 硬约束（来自 go-com 真机实测与 RTX-SDK-注册与重连避坑.md，改动前务必阅读）
 //

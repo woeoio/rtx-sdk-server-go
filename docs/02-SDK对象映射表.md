@@ -37,7 +37,7 @@
 | SDK 事件接口 | 事件 | Go 包 / 回调 |
 |---|---|---|
 | `_IRTXSAPIObjEvents` | OnRecvMessage | `app.OnMessage`（事件 1，每批一次；`aggregate` 侧每批喂入）|
-| `_IRTXSAPIObjEvents` | OnRecvMessage（合批后） | `app.OnMessageOnce`（事件 2，一条消息一次、接收人全量，推荐）|
+| `_IRTXSAPIObjEvents` | OnRecvMessage（合批后） | `app.OnMessageOnce`（事件 2，一条消息一次、接收人全量，标准档推荐；零丢失档用 `OnMessage` + 收件箱，见 `03`）|
 | `_IRTXSAPIObjEvents` | OnAppStop | `app.OnStopped`（配合持续退避重连）|
 | `_IRTXSAPIFileTransferMonitorEvents` | OnFileUploaded, OnDownloadComplete, OnDownloadFail | `filemon.OnUploaded` / `OnDownloadComplete` / `OnDownloadFailed`（IID/DISPID 运行时 `sink.Discover` 反查）|
 | `_IRTXSAPISmsObjEvents` | 短信到达事件 | `sms`（未逐方法覆盖，经 Call 可达）|

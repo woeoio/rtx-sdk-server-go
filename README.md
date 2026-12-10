@@ -100,13 +100,15 @@
   故文件获取默认走 `filefetch` 物理复制，`filemon` 仅作回退。
 - **群聊 25 人分批去重 + 双事件**：超 25 人群聊同一消息会拆成多批 `OnRecvMessage`（Key 相同、接收人不同）。
   SDK 提供两个事件：
-  - `OnMessageOnce`（事件 2，推荐）：库内 `aggregate` 合并所有批次，一条消息只回调一次、`m.Receivers`
-    是全量去重接收人，消息监控直接用它，无需自己判重；
-  - `OnMessage`（事件 1）：每批一次、接收人是当批约 25 人，自行处理时须按 `m.DedupKey()` 幂等并合并每批
+  - `OnMessageOnce`（事件 2，**标准档默认推荐**）：库内 `aggregate` 合并所有批次，一条消息只回调一次、`m.Receivers`
+    是全量去重接收人，无需自己判重；
+  - `OnMessage`（事件 1，**零丢失档用**）：每批一次、接收人是当批约 25 人，自行处理时须按 `m.DedupKey()` 幂等并合并每批
     `m.Receivers`。
   **两种都不要用 `Key` 去重**。详见 `docs/04` §5.5 / §5.6。
-  **事件怎么选**：入库/监控/索引/附件落盘/广播一律 `OnMessageOnce`（不用自己判重）；
-  只有逐批回执才用 `OnMessage`。决策表见 `docs/03`「事件选择决策表」，`doc.go` 包注释也有一份速查。
+  **事件怎么选——先定可靠性档位**：
+  - **标准档（默认）**：接受聚合器 ~200ms 内存静默窗口（硬崩溃最多丢窗口内尚未回调的消息），入库/监控/索引/附件落盘/SSE 广播一律 `OnMessageOnce`；
+  - **零丢失档**：要求"进程崩溃也不丢一条"时，**必须**用 `OnMessage` 接原始批——回调内立即写本地持久化收件箱（WAL + `synchronous=FULL`）再返回，消费侧复用 `aggregate.New/Aggregator`（`Add`/`OnComplete`/`Close`）合批落库、成功后删收件箱行。范例：`rtx-msg-monitor`（`inbox.db`，DESIGN.md §5.0 / §6.6）。
+  决策表见 `docs/03`「事件选择决策表」，`doc.go` 包注释也有一份速查。
 - **脚本一律 Python，包管理 pnpm，Go 版本用 `g` 管理**（项目约定）。
 
 ## 版本与环境约束
