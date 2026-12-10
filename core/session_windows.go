@@ -374,7 +374,6 @@ func (s *session) runLoop(ctx context.Context) error {
 		status = statusTick.C
 	}
 
-	backoff := s.cfg.ReconnectBase
 	for {
 		select {
 		case <-s.done:
@@ -393,11 +392,11 @@ func (s *session) runLoop(ctx context.Context) error {
 				h(code)
 			}
 			s.stopApp()
-			next, err := s.reconnect(ctx, backoff)
-			if err != nil {
+			// reconnect 内部持续退避重试直到成功 / ctx 取消 / 配额到限；
+			// 失败不再退出循环等下一次 OnAppStop（同 GUID 冲突时永远等不到）。
+			if err := s.reconnectLoop(ctx); err != nil {
 				return err
 			}
-			backoff = next
 		case req := <-s.calls:
 			req.result <- req.fn(s.api)
 		case <-status:
@@ -424,33 +423,53 @@ func (s *session) dispatchRaw(e sink.Event) {
 	}
 }
 
-func (s *session) reconnect(ctx context.Context, backoff time.Duration) (time.Duration, error) {
-	timer := time.NewTimer(backoff)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return backoff, nil
-	case <-s.done:
-		return backoff, nil
-	case <-timer.C:
+// reconnectLoop 在 OnAppStop 后持续退避重试 StartApp，直到：
+//   - 成功（回到正常消息泵）；
+//   - ctx 取消 / 会话关闭（正常退出）；
+//   - 配额到限 IsRestartRequired（返回错误，由调用方 os.Exit(3) 让守护拉起新进程）。
+//
+// 修复要点（2026-12-10 真机）：旧实现每次 OnAppStop 只重试一次，失败就退出循环
+// 并把 backoff 翻倍存起来，但下一个 stopSignal 永远不来（同 GUID 被踢时对方仍占着
+// 应用），于是再也不重连。现在失败后在循环内用 timer 继续下一次退避重试。
+func (s *session) reconnectLoop(ctx context.Context) error {
+	backoff := s.cfg.ReconnectBase
+	if backoff <= 0 {
+		backoff = 5 * time.Second
 	}
+	max := s.cfg.ReconnectMax
+	if max <= 0 {
+		max = 2 * time.Minute
+	}
+	for {
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-s.done:
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
 
-	s.logf("reconnect: StartApp（退避 %s，不反注册；累计 %d/%d）",
-		backoff, atomic.LoadInt64(&processStartCalls), s.cfg.MaxStartCalls)
-	if err := s.startApp(); err != nil {
+		s.logf("reconnect: StartApp（退避 %s，不反注册；累计 %d/%d）",
+			backoff, atomic.LoadInt64(&processStartCalls), s.cfg.MaxStartCalls)
+		err := s.startApp()
+		if err == nil {
+			s.logf("reconnect ok")
+			return nil
+		}
 		if IsRestartRequired(err) {
 			s.logf("reconnect 终止：%v", err)
-			return 0, err
+			return err
 		}
-		s.logf("reconnect failed: %v；下次退避翻倍", err)
+		s.logf("reconnect failed: %v；下次退避重试", err)
 		next := backoff * 2
-		if next > s.cfg.ReconnectMax {
-			next = s.cfg.ReconnectMax
+		if next > max {
+			next = max
 		}
-		return next, nil
+		backoff = next
 	}
-	s.logf("reconnect ok")
-	return s.cfg.ReconnectBase, nil
 }
 
 func (s *session) onSTAThread() bool {
