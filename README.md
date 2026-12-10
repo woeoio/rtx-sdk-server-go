@@ -144,15 +144,18 @@ cd filequeue && go test ./... && GOARCH=386 go test ./...
   `Result{FID, LocalPath, MD5, ExistedOnDisk}` 链路闭环。
 - **双事件**：`OnMessage` 每批一次、`OnMessageOnce` 聚合一次且 `Receivers` 全量（真机单聊 + 480 人 18 批单测样本）。
 - **脏数据容错**：乱 KEY（空格/反斜杠/`&amp;gt;`/反引号）与正文 `U+0018` 控制字符均有回归样本覆盖。
+- **纯文件上传（2026-12-10 13:58）**：客户端只传文件、不加文字，仍收到 `attach=1` 的 `<File>` 消息，
+  `filefetch` 自动落盘 `Atl.dll`（69632 字节 / MD5 `6cbcd3924eb35d21d6515f0606817e66`）。
+  结论：**消息监控 + `filefetch` 已覆盖纯上传，附件获取不必再建文件监控实例**；
+  消息正文里的 `附件: Atl.dll` 是 RTX 自动摘要，不是用户手打文字。
 - 完整证据与运行方式见 `../rtx-sdk-smoketest/README.md`。
 
 ### 仍待现场确认（不影响已验证链路，确认前不要对外承诺"已覆盖"）
 
-1. **纯上传是否产生 `<File>` 消息**：决定 `filefetch` 是否覆盖全部附件场景。
-2. **FID ↔ FileKey 同一性**：`docs/04` 仍标记为待确认；当前落盘只依赖 FID，不受影响。
-3. **正式 AppGUID / AppName**：部署必须换成自己申请的值，勿用示例值 `RTXSTestApp`。
-4. **Win7 SP1 实机 + UNC 共享**：工具链已按 Go 1.20/386 约束编译，但未在 Win7 实机与 UNC 挂载场景跑过。
-5. **`filequeue` 接入真实消息流**：单测与 386 构建通过，尚未与 `rtx-msg-monitor` 联调（见 `docs/06` §八）。
+1. **FID ↔ FileKey 同一性**：`docs/04` 仍标记为待确认；当前落盘只依赖 FID，不受影响。
+2. **正式 AppGUID / AppName**：部署必须换成自己申请的值，勿用示例值 `RTXSTestApp`。
+3. **Win7 SP1 实机 + UNC 共享**：工具链已按 Go 1.20/386 约束编译，但未在 Win7 实机与 UNC 挂载场景跑过。
+4. **`filequeue` 接入真实消息流**：单测与 386 构建通过，尚未与 `rtx-msg-monitor` 联调（见 `docs/06` §八）。
 
 ## 相关文档
 

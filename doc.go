@@ -61,7 +61,9 @@
 // 当前状态：全部对象域已实现；Go 1.20 / 386+amd64 构建、vet、单测、race 均通过。
 // RTX 真机端到端已验证：文本收发、老化零丢、OnAppStop/同 GUID 互踢后退避重连、
 // 附件消息解析与物理落盘（详见 rtx-sdk-smoketest/README.md）。
-// 尚未真机覆盖：正式 AppGUID/AppName、Win7 实机、FID↔FileKey 同一性。
+// 纯文件上传亦已实证（2026-12-10 13:58）：客户端只传文件、不加文字，仍产生带 <File> 的 attach=1
+// 消息，filefetch 自动落盘；故 filemon 不是附件获取的必要通道。
+// 尚未真机覆盖：正式 AppGUID/AppName、Win7 实机、UNC 共享、FID↔FileKey 同一性。
 // 版本约束：go 1.20（最后支持 Win7 SP1 的工具链），sqlite 锁定 v1.31.1。
 // 详见 README.md 与 docs/。
 package rtx

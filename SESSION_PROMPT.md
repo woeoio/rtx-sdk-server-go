@@ -62,8 +62,9 @@
    `{install_dir}\Files\Common\{fid[:2]}\{fid}.dat`（真机实测：一级分片、FID 带连字符、明文），
    **落盘端按 MD5 内容寻址** `{md5}.dat`（`ShardByMD5=true` 时两级分片；`FetchTo` 由调用方指定完整路径保留原名）。
    两者都返回自包含 `Result{FID, LocalPath, MD5, ExistedOnDisk}`。无 COM、不占文件监控独占对象、
-   不受 64 槽位约束。`filemon/` 仅作可选/回退：物理复制失败或纯上传无消息时由**消费层**决定是否走
-   SDK `DownloadFile`。Hash 不可用于校验，自算 MD5。两条通道供所有消费者按需选择。
+   不受 64 槽位约束。`filemon/` 仅作可选/回退：物理复制失败、或尚未证实的"只上传不产生消息"场景时由
+   **消费层**决定是否走 SDK `DownloadFile`；纯上传已实测仍产生 `<File>` 消息，不构成建文件监控的理由。
+   Hash 不可用于校验，自算 MD5。两条通道供所有消费者按需选择。
 10. **文件监控对象的 out 参数已 spike 完成**：`OnFileUploaded(..., VARIANT_BOOL* pbDownload)` 带 [out]，
     go-com/sink 的 `Event.Args` 只读、无法回写，退化为显式 `DownloadFile`；事件 IID/DISPID 用
     `sink.Discover` 运行时反查。filefetch 不依赖此事件，无此问题。
@@ -80,8 +81,10 @@
 - **已完成**：core 底座（STA 线程+泵+生命周期+退避重连）、app 双事件 + `aggregate` 合批、
   root 工厂、filefetch 主力通道（三层 fail-fast + 落盘前检测 + MD5 分片）、全部对象域、
   filequeue 独立 module、Go 1.20 降版与去 replace、真机端到端闭环。提交链见 `git log`。
-- **仍未覆盖**：纯上传是否产生 `<File>` 消息、FID↔FileKey 同一性、正式 AppGUID/AppName、
-  Win7 SP1 实机、UNC 共享读写、`filequeue` 接入真实消息流的联调。见 README「真机验证状态与投用前检查」。
+- **仍未覆盖**：FID↔FileKey 同一性、正式 AppGUID/AppName、Win7 SP1 实机、UNC 共享读写、
+  `filequeue` 接入真实消息流的联调。见 README「真机验证状态与投用前检查」。
+- **纯上传已实证（2026-12-10 13:58）**：客户端只传文件、不加文字，仍产生 `attach=1` 的 `<File>` 消息
+  并由 `filefetch` 自动落盘；**消息监控 + filefetch 已覆盖纯上传，不要因为"纯上传"再去建文件监控实例**。
 - **维护原则**：真机发现新坑 → 库内修复 → 同步 `docs/01`~`04`/`06` 与 README → commit；
   `docs/05` 已归档，不要复活其中的待办语义。
 
