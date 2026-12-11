@@ -81,5 +81,17 @@ type Stats struct {
 	Failed     int
 }
 
+// FailedTask 是终态失败任务的管理视图。
+type FailedTask struct {
+	ID        int64  `json:"id"`
+	FID       string `json:"fid"`
+	Key       string `json:"key"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	Attempts  int    `json:"attempts"`
+	LastError string `json:"last_error"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 // ErrInvalidTask 表示 Task 缺少必填字段。
 var ErrInvalidTask = errors.New("filequeue: Task.FID 不能为空")

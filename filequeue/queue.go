@@ -203,6 +203,22 @@ func (q *Queue) Stats() (Stats, error) {
 	return q.store.stats()
 }
 
+// ListFailed 返回终态失败任务，供管理页展示与手动重试。
+func (q *Queue) ListFailed(limit int) ([]FailedTask, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	return q.store.listFailed(limit)
+}
+
+// RetryFailed 将一条终态失败任务重新置为 pending；已处理中/成功任务不可重试。
+func (q *Queue) RetryFailed(id int64) (bool, error) {
+	if id <= 0 {
+		return false, ErrInvalidTask
+	}
+	return q.store.retryFailed(id, time.Now().Unix())
+}
+
 // Close 关闭任务库。应在 Run 返回后调用。
 func (q *Queue) Close() error {
 	q.mu.Lock()

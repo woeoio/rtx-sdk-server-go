@@ -105,11 +105,11 @@ UPDATE tasks
 SET status = 'processing', lease_until = ?, attempts = attempts + 1, updated_at = ?
 WHERE id = (
 	SELECT id FROM tasks
-	WHERE status = 'pending' OR (status = 'processing' AND lease_until < ?)
+	WHERE (status = 'pending' AND lease_until <= ?) OR (status = 'processing' AND lease_until < ?)
 	ORDER BY id LIMIT 1
 )
 RETURNING id, fid, key, name, size, attempts`
-	row := s.db.QueryRowContext(ctx, q, leaseUntil, now, now)
+	row := s.db.QueryRowContext(ctx, q, leaseUntil, now, now, now)
 	var t taskRow
 	if err := row.Scan(&t.ID, &t.FID, &t.Key, &t.Name, &t.Size, &t.Attempts); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -212,6 +212,32 @@ func (s *store) stats() (Stats, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+func (s *store) listFailed(limit int) ([]FailedTask, error) {
+	rows, err := s.db.Query(`SELECT id, fid, key, name, size, attempts, last_error, updated_at FROM tasks WHERE status = ? ORDER BY updated_at DESC, id DESC LIMIT ?`, StatusFailed, limit)
+	if err != nil {
+		return nil, fmt.Errorf("filequeue: 查询失败任务: %w", err)
+	}
+	defer rows.Close()
+	out := make([]FailedTask, 0)
+	for rows.Next() {
+		var t FailedTask
+		if err := rows.Scan(&t.ID, &t.FID, &t.Key, &t.Name, &t.Size, &t.Attempts, &t.LastError, &t.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *store) retryFailed(id, now int64) (bool, error) {
+	res, err := s.db.Exec(`UPDATE tasks SET status = ?, attempts = 0, lease_until = 0, last_error = '', updated_at = ? WHERE id = ? AND status = ?`, StatusPending, now, id, StatusFailed)
+	if err != nil {
+		return false, fmt.Errorf("filequeue: 重试任务失败: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func boolToInt(b bool) int {
