@@ -94,6 +94,21 @@ type taskRow struct {
 	LocalPath string
 	MD5       string
 	Existed   bool
+	Status    string
+	LastError string
+}
+
+// getByID 读取单条任务（含状态），供同步重试 RetryNow 使用。
+func (s *store) getByID(id int64) (*taskRow, error) {
+	row := s.db.QueryRow(`SELECT id, fid, key, name, size, attempts, status, last_error FROM tasks WHERE id = ?`, id)
+	var t taskRow
+	if err := row.Scan(&t.ID, &t.FID, &t.Key, &t.Name, &t.Size, &t.Attempts, &t.Status, &t.LastError); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("filequeue: 读取任务失败: %w", err)
+	}
+	return &t, nil
 }
 
 // claim 原子领取一条可处理任务，并把租约设为 now+leaseTTL、attempts+1。

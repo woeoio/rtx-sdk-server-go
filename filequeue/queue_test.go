@@ -337,3 +337,86 @@ func TestEnqueueRejectsEmptyFID(t *testing.T) {
 		t.Fatalf("空 FID 应返回 ErrInvalidTask, got %v", err)
 	}
 }
+
+// TestRetryNowSuccess 验证同步重试：直接取件、回调、回写 done，立即返回 Result。
+func TestRetryNowSuccess(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "q.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	now := time.Now().Unix()
+	s.enqueue(Task{FID: "f1", Name: "a.pdf", Size: 10}, now)
+	s.markFailed(1, 3, 3, now, "物理文件未落盘", now)
+
+	ff := newFakeFetcher()
+	notified := make(chan Result, 1)
+	q := &Queue{store: s, fetcher: ff, opts: DefaultOptions()}
+	q.OnComplete(func(r Result) { notified <- r })
+
+	r, err := q.RetryNow(1)
+	if err != nil {
+		t.Fatalf("RetryNow 成功路径返回错误: %v", err)
+	}
+	if r.FID != "f1" || r.MD5 != "abc123" {
+		t.Fatalf("Result=%+v", r)
+	}
+	if ff.calls["f1"] != 1 {
+		t.Fatalf("期望同步取件 1 次，实际 %d", ff.calls["f1"])
+	}
+	select {
+	case nr := <-notified:
+		if nr.FID != "f1" {
+			t.Fatalf("回调 Result FID=%s", nr.FID)
+		}
+	default:
+		t.Fatal("同步重试成功应投递 OnComplete 回调")
+	}
+	task, _ := s.getByID(1)
+	if task.Status != StatusDone {
+		t.Fatalf("任务状态=%s 期望 done", task.Status)
+	}
+}
+
+// TestRetryNowFailure 验证同步取件失败时把新错误写回 last_error 且保持 failed。
+func TestRetryNowFailure(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "q.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	now := time.Now().Unix()
+	s.enqueue(Task{FID: "f2", Name: "b.pdf"}, now)
+	s.markFailed(1, 3, 3, now, "旧错误", now)
+
+	ff := newFakeFetcher()
+	ff.failFor["f2"] = true
+	q := &Queue{store: s, fetcher: ff, opts: DefaultOptions()}
+	if _, err := q.RetryNow(1); err == nil {
+		t.Fatal("同步取件失败应返回错误")
+	}
+	task, _ := s.getByID(1)
+	if task.Status != StatusFailed {
+		t.Fatalf("失败后状态=%s 期望 failed", task.Status)
+	}
+	if task.LastError == "" || task.LastError == "旧错误" {
+		t.Fatalf("last_error 应刷新为新错误，实际 %q", task.LastError)
+	}
+}
+
+// TestRetryNowRejectsNonFailed 验证非失败任务不可同步重试。
+func TestRetryNowRejectsNonFailed(t *testing.T) {
+	s, err := openStore(filepath.Join(t.TempDir(), "q.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	s.enqueue(Task{FID: "f3"}, time.Now().Unix()) // 默认 pending
+	q := &Queue{store: s, fetcher: newFakeFetcher(), opts: DefaultOptions()}
+	if _, err := q.RetryNow(1); err == nil {
+		t.Fatal("pending 任务不应允许同步重试")
+	}
+	if _, err := q.RetryNow(999); err == nil {
+		t.Fatal("不存在的任务应返回错误")
+	}
+}

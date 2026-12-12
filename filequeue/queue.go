@@ -219,6 +219,51 @@ func (q *Queue) RetryFailed(id int64) (bool, error) {
 	return q.store.retryFailed(id, time.Now().Unix())
 }
 
+// RetryNow 同步重试一条终态失败任务：立即执行一次取件，不走 worker 队列/退避，
+// 成功则回写任务为 done 并投递 OnComplete 回调，返回 Result 供调用方即时回写文件信息；
+// 失败则把新错误写回 last_error，保持 failed 终态，返回错误。
+// 与 RetryFailed 的区别：RetryFailed 只重置状态等后台 worker 异步处理，
+// RetryNow 用于"点击重试立即看到结果"的交互场景，调用者需自行处理阻塞耗时。
+func (q *Queue) RetryNow(id int64) (Result, error) {
+	if id <= 0 {
+		return Result{}, ErrInvalidTask
+	}
+	t, err := q.store.getByID(id)
+	if err != nil {
+		return Result{}, err
+	}
+	if t == nil {
+		return Result{}, fmt.Errorf("filequeue: 任务 %d 不存在", id)
+	}
+	if t.Status != StatusFailed {
+		return Result{}, fmt.Errorf("filequeue: 任务 %d 状态为 %s，仅失败任务可同步重试", id, t.Status)
+	}
+	a := model.Attachment{FID: t.FID, Key: t.Key, Name: t.Name, Size: t.Size}
+	fr, err := q.fetcher.Fetch(a, "")
+	now := time.Now().Unix()
+	if err != nil {
+		// 保持 failed 终态，仅刷新错误信息；attempts 不再累加（同步重试是人工补救）。
+		if dbErr := q.store.markFailed(t.ID, maxAttemptsForceTerminal(q.opts.MaxAttempts), q.opts.MaxAttempts, now, err.Error(), now); dbErr != nil {
+			q.logf("filequeue: 同步重试错误回写失败 fid=%s: %v", t.FID, dbErr)
+		}
+		return Result{}, err
+	}
+	r := Result{FID: fr.FID, LocalPath: fr.LocalPath, MD5: fr.MD5, ExistedOnDisk: fr.ExistedOnDisk}
+	if dbErr := q.store.markDone(t.ID, r, now); dbErr != nil {
+		return Result{}, dbErr
+	}
+	q.deliver(t.ID, r)
+	return r, nil
+}
+
+// maxAttemptsForceTerminal 返回保证 >= maxAttempts 的值，使 markFailed 把任务置为 failed 终态。
+func maxAttemptsForceTerminal(maxAttempts int) int {
+	if maxAttempts <= 0 {
+		return 1
+	}
+	return maxAttempts
+}
+
 // Close 关闭任务库。应在 Run 返回后调用。
 func (q *Queue) Close() error {
 	q.mu.Lock()
