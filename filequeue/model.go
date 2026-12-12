@@ -38,8 +38,12 @@ type Options struct {
 	Workers     int           // worker 数，默认 4
 	PollEvery   time.Duration // 无任务时的轮询间隔，默认 200ms
 	LeaseTTL    time.Duration // 领取租约，默认 5min（须大于单次 Fetch 最坏耗时）
-	MaxAttempts int           // 失败重试上限，默认 3
+	MaxAttempts int           // 失败重试上限（含首次），默认 3
 	RetryBase   time.Duration // 重试退避基数，默认 1s（指数）
+	// RetryDelays 显式退避序列：第 n 次失败后等待 RetryDelays[n-1] 再重试。
+	// 非空时优先使用（可表达"前几次快、最后一次拉长"的分布），长度不足时最后一次复用；
+	// 为空则回退旧的指数退避 RetryBase*2^(n-1)（向后兼容）。
+	RetryDelays []time.Duration
 }
 
 // DefaultOptions 返回带默认值的配置。
@@ -69,6 +73,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.RetryBase > 0 {
 		d.RetryBase = o.RetryBase
+	}
+	if len(o.RetryDelays) > 0 {
+		d.RetryDelays = o.RetryDelays
 	}
 	return d
 }

@@ -144,7 +144,7 @@ func (q *Queue) process(ctx context.Context, t *taskRow) {
 
 	if err != nil {
 		attempts := t.Attempts
-		backoff := q.opts.RetryBase * time.Duration(1<<uint(min(attempts-1, 30)))
+		backoff := q.retryBackoff(attempts)
 		nextTry := now.Add(backoff).Unix()
 		if dbErr := q.store.markFailed(t.ID, attempts, q.opts.MaxAttempts, nextTry, err.Error(), now.Unix()); dbErr != nil {
 			q.logf("filequeue: 标记失败失败 fid=%s: %v", t.FID, dbErr)
@@ -234,6 +234,26 @@ func (q *Queue) Close() error {
 func (q *Queue) logf(format string, args ...any) {
 	// 组件不强制日志实现；标准库兜底输出到 stderr，消费层可通过进程日志采集。
 	fmt.Printf(format+"\n", args...)
+}
+
+// retryBackoff 计算第 attempts 次失败后的重试等待。
+// attempts 从 1 起（claim 时 +1）；显式序列 RetryDelays[n-1]，超出复用最后一个。
+// 未配置序列时保持旧的指数退避，兼容既有调用方。
+func (q *Queue) retryBackoff(attempts int) time.Duration {
+	d := q.opts.RetryDelays
+	if len(d) > 0 {
+		i := attempts - 1
+		if i < 0 {
+			i = 0
+		}
+		if i >= len(d) {
+			i = len(d) - 1
+		}
+		if d[i] > 0 {
+			return d[i]
+		}
+	}
+	return q.opts.RetryBase * time.Duration(1<<uint(min(attempts-1, 30)))
 }
 
 func min(a, b int) int {

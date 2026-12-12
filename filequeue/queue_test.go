@@ -183,6 +183,50 @@ func TestFailedTaskRetriesThenFails(t *testing.T) {
 	}
 }
 
+func TestRetryBackoffExplicitSequence(t *testing.T) {
+	// 显式序列：前几次快速重试，最后一次拉长（真机 RTX 服务端 .dat 落盘晚约 3min）。
+	opts := DefaultOptions()
+	opts.MaxAttempts = 5
+	opts.RetryDelays = []time.Duration{30 * time.Second, 90 * time.Second, 60 * time.Second, 27 * time.Minute}
+	q := &Queue{opts: opts.withDefaults()}
+
+	cases := []struct {
+		attempts int
+		want     time.Duration
+	}{
+		{1, 30 * time.Second},
+		{2, 90 * time.Second},
+		{3, 60 * time.Second},
+		{4, 27 * time.Minute},
+		{5, 27 * time.Minute}, // 超出序列复用最后一个
+	}
+	for _, tc := range cases {
+		if got := q.retryBackoff(tc.attempts); got != tc.want {
+			t.Fatalf("retryBackoff(%d) = %v, want %v", tc.attempts, got, tc.want)
+		}
+	}
+}
+
+func TestRetryBackoffFallbackExponential(t *testing.T) {
+	// 未配显式序列时保持旧指数退避，向后兼容。
+	opts := DefaultOptions()
+	opts.RetryBase = time.Second
+	q := &Queue{opts: opts.withDefaults()}
+	cases := []struct {
+		attempts int
+		want     time.Duration
+	}{
+		{1, time.Second},
+		{2, 2 * time.Second},
+		{3, 4 * time.Second},
+	}
+	for _, tc := range cases {
+		if got := q.retryBackoff(tc.attempts); got != tc.want {
+			t.Fatalf("retryBackoff(%d) = %v, want %v", tc.attempts, got, tc.want)
+		}
+	}
+}
+
 func TestCrashRecoveryRequeuesStaleProcessing(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "q.db")
 	s, err := openStore(dbPath)
