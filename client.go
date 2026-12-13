@@ -58,8 +58,11 @@ type Config struct {
 	Sender  string
 	MsgType string
 
-	// FileMonitorPort 文件监控对象（OnFileUploaded 事件）的端口，默认 8003。
-	// 与 Session.ServerPort（AppServer 8006）独立：事件由 8003 文件服务端口投递。
+	// FileMonitorIP / FileMonitorPort 文件监控对象（OnFileUploaded 事件）的连接地址。
+	// 与 Session（AppServer 8006）独立：事件由 8003 文件服务端口投递。
+	// FileMonitorIP 留空时继承 Server（会话服务器地址）；FileMonitorPort 留空时默认 8003。
+	// 远程服务器场景必须两者都显式配置，否则监控对象会连回 127.0.0.1。
+	FileMonitorIP   string
 	FileMonitorPort int
 
 	// 完整消息事件（App.OnMessageOnce，见 aggregate 包）的聚合参数，可选：
@@ -78,6 +81,10 @@ func (c Config) applyDefaults() Config {
 	}
 	if c.ServerPort != 0 {
 		d.ServerPort = c.ServerPort
+	}
+	// 文件监控对象未显式指定 IP 时跟随会话服务器地址（远程 RTX 服务器场景）。
+	if c.FileMonitorIP == "" {
+		c.FileMonitorIP = d.Server
 	}
 	if c.AppGUID != "" {
 		d.AppGUID = c.AppGUID
@@ -305,8 +312,12 @@ func (c *Client) FileMonitor() (filemon.Monitor, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.monObj == nil {
-		// 文件监控对象走独立的 8003 文件服务端口（默认），可用 Config.FileMonitorPort 覆盖。
-		v, err := filemon.New(c.session, filemon.Config{ServerPort: c.cfg.FileMonitorPort})
+		// 文件监控对象走独立的 8003 文件服务端口（默认），地址可用 FileMonitorIP/Port 覆盖；
+		// FileMonitorIP 未设置时已在 applyDefaults 中跟随会话 Server，远程 RTX 才不会连回本机。
+		v, err := filemon.New(c.session, filemon.Config{
+			ServerIP:   c.cfg.FileMonitorIP,
+			ServerPort: c.cfg.FileMonitorPort,
+		})
 		if err != nil {
 			return nil, err
 		}
