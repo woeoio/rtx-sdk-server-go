@@ -11,11 +11,11 @@
 //     需要保留原文件名请用 FetchTo（由调用方指定完整路径）。详见 Fetcher 接口注释与 docs/01 §四；
 //   - 安装目录走注册表自动探测（HKLM\SOFTWARE\Tencent\RTXServer\INSTALLDIR，见 install 包）。
 //
-// 与 filemon 的分工：
+// 与 filemon 的分工（本包不调用 filemon，两者是消费者层面二选一的取件通道）：
 //   - filefetch：主力。消息驱动、纯文件 IO、不受 SDK 64 槽位/独占约束；
 //     前提 = 监控程序能访问 RTX 安装目录（同机或 UNC 共享）。
-//   - filemon：可选/回退。SDK DownloadFile 走官方通道，适合抓"纯文件上传"
-//     或物理目录不可达的场景；代价 = 独占对象 + 同机 + out 参数 spike。
+//     取件失败（文件尚未落盘/大小不符）时返回错误，由上层队列退避重试，本包无 DownloadFile 回退。
+//   - filemon：SDK 官方文件监控通道，跨机投递事件不可达；是否使用由消费者决定。
 //
 // 本包不依赖 COM/go-com，是无状态的文件 IO 层；可脱离 SDK 会话独立使用与单测。
 package filefetch

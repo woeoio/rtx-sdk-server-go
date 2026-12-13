@@ -42,7 +42,8 @@ type Fetcher interface {
 	//
 	// 传入完整文件路径（如 "D:/files/a.dll"）会被当作目录，
 	// 拼出 "D:/files/a.dll/{md5}.dat" 这样的嵌套路径——需要自定义文件名请改用 FetchTo。
-	// 物理文件不存在/不可读时返回错误，调用方可回退 filemon.DownloadFile。
+	// 物理文件不存在、不可读，或实际大小与 a.Size 不符（尚未落盘完）时返回错误，
+	// 由上层队列按退避重试；本包不提供任何 DownloadFile 回退，取件失败即靠重试。
 	Fetch(a model.Attachment, destDir string) (Result, error)
 
 	// FetchTo 复制到 destPath 指定的"完整文件路径"（含文件名），命名权完全在调用方。
@@ -125,7 +126,11 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 
 	// 1. 先读源算 MD5（只读不写盘）。这一步本身就是一次完整读——判重的必要代价，
 	//    但它让"重复文件"能跳过整个写盘动作。
-	sum, err := fileMD5(src)
+	//    同一次读取里累计实际字节数，与 a.Size 校验（>0 时）：RTX 服务端 .dat 落盘有延迟，
+	//    读到半截/空壳时大小必然不符，直接返回错误交给上层队列退避重试，
+	//    避免把半截内容算成 MD5 落盘。放在同一次读取是为了不额外增加一次 stat/IO，
+	//    也消除"先 stat 再读"之间文件继续增长的竞态。
+	sum, err := fileMD5Sized(src, a.Size)
 	if err != nil {
 		return Result{}, err
 	}
@@ -148,7 +153,7 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 	}
 
 	// 4. 未命中：原子复制到目标（目标目录内 .part → rename，避免半截文件）
-	if err := copyAtomic(src, local); err != nil {
+	if err := copyAtomic(src, local, a.Size); err != nil {
 		return Result{}, err
 	}
 	return Result{FID: a.FID, LocalPath: local, MD5: sum}, nil
@@ -164,34 +169,52 @@ func (f *fetcher) FetchTo(a model.Attachment, destPath string) (Result, error) {
 	if strings.TrimSpace(destPath) == "" {
 		return Result{}, fmt.Errorf("filefetch: destPath 不能为空")
 	}
-	sum, err := fileMD5(src)
+	sum, err := fileMD5Sized(src, a.Size)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := copyAtomic(src, destPath); err != nil {
+	if err := copyAtomic(src, destPath, a.Size); err != nil {
 		return Result{}, err
 	}
 	return Result{FID: a.FID, LocalPath: destPath, MD5: sum}, nil
 }
 
-// fileMD5 流式读取源文件计算 MD5，只读不写盘。
+// fileMD5Sized 流式读取源文件计算 MD5，同时累计实际字节数并与 expectedSize 校验。
 // 独立出来是为了在"复制之前"就拿到 MD5——目标文件名与判重都依赖它。
-func fileMD5(path string) (string, error) {
+//
+// expectedSize > 0 时必须与实际读取字节数一致，否则判定为"尚未落盘完/空壳/半截文件"，
+// 返回错误让上层队列退避重试（RTX 服务端 .dat 实测有秒级到 3 分钟的落盘延迟）。
+// expectedSize <= 0 表示调用方未声明大小，跳过校验（兼容旧调用方与测试夹具）。
+//
+// 大小校验与 MD5 在同一次读取中完成：不额外增加一次 stat/IO，且避免"先 stat 再读"
+// 之间源文件继续增长导致的大小/内容错配。
+func fileMD5Sized(path string, expectedSize int64) (string, error) {
 	in, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("filefetch: 打开物理文件失败（可回退 filemon.DownloadFile）: %w", err)
+		return "", fmt.Errorf("filefetch: 打开物理文件失败（文件可能尚未落盘，稍后重试）: %w", err)
 	}
 	defer in.Close()
-	return SumMD5(in)
+
+	h := md5.New()
+	n, err := io.Copy(h, in)
+	if err != nil {
+		return "", fmt.Errorf("filefetch: 读取物理文件失败: %w", err)
+	}
+	if expectedSize > 0 && n != expectedSize {
+		return "", fmt.Errorf("filefetch: 源文件大小校验失败：实际 %d 字节，声明 %d 字节（文件可能仍在落盘，稍后重试）", n, expectedSize)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // copyAtomic 流式复制 src 到 dst：先写 dst 同目录的 .part 临时文件再 rename。
 // rename 在同一文件系统内是原子的，消费者不会读到半截文件。
-// 注意这里不再"边复制边算 MD5"——MD5 已在 fileMD5 阶段独立算出。
-func copyAtomic(src, dst string) error {
+// expectedSize > 0 时二次校验复制字节数（防 fileMD5Sized 之后源文件仍变化的极端竞态），
+// 不符则丢弃 .part 返回错误交由上层重试。
+// 注意这里不再"边复制边算 MD5"——MD5 已在 fileMD5Sized 阶段独立算出。
+func copyAtomic(src, dst string, expectedSize int64) error {
 	in, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("filefetch: 打开物理文件失败（可回退 filemon.DownloadFile）: %w", err)
+		return fmt.Errorf("filefetch: 打开物理文件失败（文件可能尚未落盘，稍后重试）: %w", err)
 	}
 	defer in.Close()
 
@@ -203,7 +226,8 @@ func copyAtomic(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	n, err := io.Copy(out, in)
+	if err != nil {
 		_ = out.Close()
 		_ = os.Remove(tmp)
 		return err
@@ -211,6 +235,10 @@ func copyAtomic(src, dst string) error {
 	if err := out.Close(); err != nil {
 		_ = os.Remove(tmp)
 		return err
+	}
+	if expectedSize > 0 && n != expectedSize {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("filefetch: 复制大小校验失败：实际 %d 字节，声明 %d 字节（源文件可能在读取期间变化）", n, expectedSize)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)

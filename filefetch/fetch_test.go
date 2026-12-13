@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/woeoio/rtx-sdk-server-go/install"
@@ -211,6 +212,72 @@ func TestFetchMissingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := f.Fetch(model.Attachment{FID: testFID}, ""); err == nil {
-		t.Fatal("物理文件不存在时应返回错误，供上层回退 filemon")
+		t.Fatal("物理文件不存在时应返回错误，供上层队列退避重试")
+	}
+}
+
+// TestFetchRejectsSizeMismatch 源文件还没落盘完（实际字节数 ≠ 声明大小）时必须报错，
+// 且不能算出半截内容的 MD5 落盘——交给上层队列按退避重试，等 .dat 写完再取。
+// 这是 RTX 服务端 .dat 落盘延迟（极小文件约 3:11、大文件渐进写入）的关键保护。
+func TestFetchRejectsSizeMismatch(t *testing.T) {
+	installDir := t.TempDir()
+	setupSource(t, installDir) // 源实际是 "hello" = 5 字节
+	dest := t.TempDir()
+	f, err := New(Config{InstallDir: installDir, DestDir: dest, ShardByMD5: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 声明 100 字节（模拟文件仍在写入中），应失败
+	_, err = f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 100}, "")
+	if err == nil {
+		t.Fatal("源文件大小与声明不符时应返回错误")
+	}
+	if !strings.Contains(err.Error(), "大小校验失败") {
+		t.Fatalf("错误信息应指出大小校验失败，得到: %v", err)
+	}
+
+	// 失败不应留下任何落盘文件（MD5 名目录都不该产生，因为 MD5 阶段就拒绝了）
+	entries, _ := os.ReadDir(dest)
+	if len(entries) != 0 {
+		t.Fatalf("大小不符时不应落盘，dest 却有 %d 项", len(entries))
+	}
+
+	// 声明小于实际（模拟截断）同样拒绝
+	if _, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 3}, ""); err == nil {
+		t.Fatal("声明大小小于实际时应返回错误")
+	}
+}
+
+// TestFetchToRejectsSizeMismatch FetchTo 也要做同样的大小校验，且不留下 .part 残file。
+func TestFetchToRejectsSizeMismatch(t *testing.T) {
+	installDir := t.TempDir()
+	setupSource(t, installDir)
+	dest := filepath.Join(t.TempDir(), "custom.dat")
+	f, err := New(Config{InstallDir: installDir, DestDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.FetchTo(model.Attachment{FID: testFID, Size: 999}, dest); err == nil {
+		t.Fatal("FetchTo 大小不符时应返回错误")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("大小不符时目标文件不应存在，err=%v", err)
+	}
+	if _, err := os.Stat(dest + ".part"); !os.IsNotExist(err) {
+		t.Fatalf("大小不符时不应残留 .part，err=%v", err)
+	}
+}
+
+// TestFetchSizeZeroSkipsCheck 未声明大小（Size=0）时跳过校验，兼容旧调用方与无 size 信息的消息。
+func TestFetchSizeZeroSkipsCheck(t *testing.T) {
+	installDir := t.TempDir()
+	setupSource(t, installDir)
+	f, err := New(Config{InstallDir: installDir, DestDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt"}, ""); err != nil {
+		t.Fatalf("Size=0 应跳过大小校验，得到: %v", err)
 	}
 }
