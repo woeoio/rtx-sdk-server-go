@@ -1,6 +1,6 @@
 github.com/go-ole/go-ole v1.3.0 h1:Dt6ye7+vXGIKZ7Xtk4s6/xVdGDQynvom7xCFEdWr6uE=
 github.com/go-ole/go-ole v1.3.0/go.mod h1:5LS6F96DhAwUc7C+1HLexzMXY1xGRSryjyPPKW6zv78=
-github.com/woeoio/go-com v0.1.0 h1:3a1d2YLheW2Djurr3VaIL1IwFRpSzwBUpoFmcODRHkc=
-github.com/woeoio/go-com v0.1.0/go.mod h1:BzL0s4RDuMboFGy0m9PwRqxCP8Ztcyt+Xl3R6vqLnTM=
+github.com/woeoio/go-com v0.2.0 h1:dbdjZ5um5l0D0ukxG5iYUvl2aEA3HnhmFAKZ7BUcdYg=
+github.com/woeoio/go-com v0.2.0/go.mod h1:BzL0s4RDuMboFGy0m9PwRqxCP8Ztcyt+Xl3R6vqLnTM=
 golang.org/x/sys v0.1.0 h1:kunALQeHf1/185U1i0GOB/fy1IPRDDpuoOOqRReG57U=
 golang.org/x/sys v0.1.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
