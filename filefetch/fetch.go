@@ -37,12 +37,14 @@ type Fetcher interface {
 	//     MD5 相同就落到同一路径，去重必然成立（若沿用原扩展名会落出多个副本）。
 	//   - 分片由 Config.ShardByMD5 控制，开启时用 MD5 前 4 位分两级目录
 	//     （每级 2 个十六进制字符，最多 16×16 个一级桶，避免单层 256 桶在大文件池里暴涨）。
-	//   - 落盘前判重：目标已存在且大小与 a.Size 吻合则跳过复制，
-	//     Result.ExistedOnDisk=true；大小不符视为损坏文件，重新原子复制覆盖。
+	//   - 落盘前判重：目标已存在且大小与源实际字节数吻合则复用，
+	//     Result.ExistedOnDisk=true；大小不符视为损坏文件，重新原子覆盖。
+	//     注意判重需先读源算 MD5（一步流式读同时写 staging 临时文件），故判重命中也读了一遍源，
+	//     但省掉的是"写最终目标"——换来大文件只读一遍（避免读两遍的网络/磁盘开销）。
 	//
 	// 传入完整文件路径（如 "D:/files/a.dll"）会被当作目录，
 	// 拼出 "D:/files/a.dll/{md5}.dat" 这样的嵌套路径——需要自定义文件名请改用 FetchTo。
-	// 物理文件不存在、不可读，或实际大小与 a.Size 不符（尚未落盘完）时返回错误，
+	// 物理文件不存在、不可读、大小不稳定或与 a.Size 不符（尚未落盘完）时返回错误，
 	// 由上层队列按退避重试；本包不提供任何 DownloadFile 回退，取件失败即靠重试。
 	Fetch(a model.Attachment, destDir string) (Result, error)
 
@@ -106,13 +108,48 @@ func New(cfg Config) (Fetcher, error) {
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("filefetch: RTX 安装目录 %q 不存在或不可访问（请检查 InstallDir / 共享挂载，否则拒绝启动服务）", dir)
 	}
+	// 启动期清理上次崩溃遗留的临时文件（best-effort，失败不影响启动）。
+	cleanupStaging(dest)
 	return &fetcher{installDir: dir, destDir: dest, shard: cfg.ShardByMD5}, nil
 }
 
+// cleanupStaging 清理崩溃残留的临时文件：
+//   - dest/.staging/part-* ：本版流式取件的临时文件（正常流程会被 rename 或删除）；
+//   - 任意目录下的 *.dat.part：旧版 copyAtomic 遗留在目标旁的临时文件。
+//
+// best-effort：任何删除失败都忽略（文件仍会被后续同名覆盖，不影响正确性，仅占空间）。
+func cleanupStaging(dest string) {
+	// 1. 清空 staging 目录下的 part-* 文件。
+	_ = filepath.WalkDir(filepath.Join(dest, stagingDir), func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil // 目录不存在或不可读，跳过
+		}
+		if !d.IsDir() && strings.HasPrefix(d.Name(), "part-") {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
+	// 2. 清理旧版散落在各分片目录的 *.dat.part。
+	_ = filepath.WalkDir(dest, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() && strings.HasSuffix(d.Name(), ".dat.part") {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
+}
+
+// stagingDir 是流式取件的临时落盘目录（在各 dest 根下）。源只读一遍即可同时得到
+// MD5 与内容副本，临时文件先落这里，判重命中则删除、未命中才 rename 到最终路径。
+const stagingDir = ".staging"
+
 // Fetch 从安装目录复制附件到 destDir；destDir 为空则用 Config.DestDir。
 //
-// 定型流程（见 docs/04 §5.3）：**先读源算 MD5 → 拼目标路径 → 落盘前判重 → 未命中才复制**。
-// 目标文件名就是 MD5，必须先拿到它才能判重——这是"先算 MD5"而非"边复制边算"的根本原因。
+// 定型流程（见 docs/04 §5.3）：**一次流式读源 → 同时算 MD5 + 写 staging 临时文件
+// → 用 MD5 拼目标路径 → 判重 → 命中删临时、未命中 rename**。
+// 源只读取一遍（原来 fileMD5Sized + copyAtomic 读两遍，800MB 文件=1.6GB IO）。
 // 落盘布局见 Fetcher.Fetch 接口注释：统一 .dat + 可选两级分片，内容寻址。
 func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 	src := install.AttachmentPath(f.installDir, a.FID)
@@ -124,16 +161,18 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 		dest = f.destDir
 	}
 
-	// 1. 先读源算 MD5（只读不写盘）。这一步本身就是一次完整读——判重的必要代价，
-	//    但它让"重复文件"能跳过整个写盘动作。
-	//    同一次读取里累计实际字节数，与 a.Size 校验（>0 时）：RTX 服务端 .dat 落盘有延迟，
-	//    读到半截/空壳时大小必然不符，直接返回错误交给上层队列退避重试，
-	//    避免把半截内容算成 MD5 落盘。放在同一次读取是为了不额外增加一次 stat/IO，
-	//    也消除"先 stat 再读"之间文件继续增长的竞态。
-	sum, err := fileMD5Sized(src, a.Size)
+	// 1. 一次读源：同时算 MD5、累计字节数、写 staging 临时文件（见 streamToPart）。
+	//    稳定性判定不依赖可能为 0 的消息头 size；读到半截/增长中的文件即报错重试。
+	partPath, sum, actualSize, err := streamToPart(src, filepath.Join(dest, stagingDir), a.Size)
 	if err != nil {
 		return Result{}, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(partPath) // 判重命中/任何后续失败都清掉临时文件
+		}
+	}()
 
 	// 2. 用 MD5 拼出最终目标路径（内容寻址：同一内容必然同一路径）。
 	//    文件名统一 .dat，不带原始扩展名——否则同一文件被改名转发时 MD5 相同、
@@ -144,18 +183,22 @@ func (f *fetcher) Fetch(a model.Attachment, destDir string) (Result, error) {
 	}
 	local := filepath.Join(outDir, sum+".dat")
 
-	// 3. 落盘前检测：目标已存在且大小吻合 → 命中，直接返回，零写盘。
+	// 3. 判重：目标已存在且大小吻合 → 命中，删临时文件返回，零额外写盘。
 	//    大小不符视为半截/损坏文件，落入下方覆盖流程。
 	if info, err := os.Stat(local); err == nil && info.Mode().IsRegular() {
-		if a.Size <= 0 || info.Size() == a.Size {
+		if info.Size() == actualSize {
 			return Result{FID: a.FID, LocalPath: local, MD5: sum, ExistedOnDisk: true}, nil
 		}
 	}
 
-	// 4. 未命中：原子复制到目标（目标目录内 .part → rename，避免半截文件）
-	if err := copyAtomic(src, local, a.Size); err != nil {
+	// 4. 未命中：把已写好的临时文件原子 rename 到目标（同一 dest 下同一文件系统）。
+	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return Result{}, err
 	}
+	if err := os.Rename(partPath, local); err != nil {
+		return Result{}, fmt.Errorf("filefetch: 提交临时文件失败: %w", err)
+	}
+	committed = true
 	return Result{FID: a.FID, LocalPath: local, MD5: sum}, nil
 }
 
@@ -169,82 +212,80 @@ func (f *fetcher) FetchTo(a model.Attachment, destPath string) (Result, error) {
 	if strings.TrimSpace(destPath) == "" {
 		return Result{}, fmt.Errorf("filefetch: destPath 不能为空")
 	}
-	sum, err := fileMD5Sized(src, a.Size)
+	partPath, sum, _, err := streamToPart(src, filepath.Join(filepath.Dir(destPath), stagingDir), a.Size)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := copyAtomic(src, destPath, a.Size); err != nil {
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(partPath)
+		}
+	}()
+	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
 		return Result{}, err
 	}
+	if err := os.Rename(partPath, destPath); err != nil {
+		return Result{}, fmt.Errorf("filefetch: 提交临时文件失败: %w", err)
+	}
+	committed = true
 	return Result{FID: a.FID, LocalPath: destPath, MD5: sum}, nil
 }
 
-// fileMD5Sized 流式读取源文件计算 MD5，同时累计实际字节数并与 expectedSize 校验。
-// 独立出来是为了在"复制之前"就拿到 MD5——目标文件名与判重都依赖它。
+// streamToPart 一次流式读取源文件：同时算 MD5、累计实际字节数、写入 staging 临时文件。
+// 这是"大文件只读一遍"的核心——旧实现 fileMD5Sized + copyAtomic 各读一遍（800MB=1.6GB IO）。
 //
-// expectedSize > 0 时必须与实际读取字节数一致，否则判定为"尚未落盘完/空壳/半截文件"，
-// 返回错误让上层队列退避重试（RTX 服务端 .dat 实测有秒级到 3 分钟的落盘延迟）。
-// expectedSize <= 0 表示调用方未声明大小，跳过校验（兼容旧调用方与测试夹具）。
+// 稳定性判定【不依赖消息头 FileSize】：对打开的文件描述符在读前/读后各 stat 一次，
+// 要求「读前 size == 实际读取字节数 == 读后 size」三者一致，说明读取期间源文件没有
+// 继续写入；否则判为"仍在落盘/半截文件"报错让队列退避重试（消息头 size 可能为 0/不准）。
+// expectedSize > 0 时额外核对实际字节数（消息头可靠时的双保险）。
 //
-// 大小校验与 MD5 在同一次读取中完成：不额外增加一次 stat/IO，且避免"先 stat 再读"
-// 之间源文件继续增长导致的大小/内容错配。
-func fileMD5Sized(path string, expectedSize int64) (string, error) {
-	in, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("filefetch: 打开物理文件失败（文件可能尚未落盘，稍后重试）: %w", err)
-	}
-	defer in.Close()
-
-	h := md5.New()
-	n, err := io.Copy(h, in)
-	if err != nil {
-		return "", fmt.Errorf("filefetch: 读取物理文件失败: %w", err)
-	}
-	if expectedSize > 0 && n != expectedSize {
-		return "", fmt.Errorf("filefetch: 源文件大小校验失败：实际 %d 字节，声明 %d 字节（文件可能仍在落盘，稍后重试）", n, expectedSize)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// copyAtomic 流式复制 src 到 dst：先写 dst 同目录的 .part 临时文件再 rename。
-// rename 在同一文件系统内是原子的，消费者不会读到半截文件。
-// expectedSize > 0 时二次校验复制字节数（防 fileMD5Sized 之后源文件仍变化的极端竞态），
-// 不符则丢弃 .part 返回错误交由上层重试。
-// 注意这里不再"边复制边算 MD5"——MD5 已在 fileMD5Sized 阶段独立算出。
-func copyAtomic(src, dst string, expectedSize int64) error {
+// 返回的 partPath 是待调用方 rename/删除的临时文件；调用方负责收尾（Fetch/FetchTo 用
+// defer 保证失败清理，成功 rename 后临时文件即成为最终文件）。校验失败时本函数已删除临时文件。
+func streamToPart(src, staging string, expectedSize int64) (partPath, sum string, actualSize int64, err error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("filefetch: 打开物理文件失败（文件可能尚未落盘，稍后重试）: %w", err)
+		return "", "", 0, fmt.Errorf("filefetch: 打开物理文件失败（文件可能尚未落盘，稍后重试）: %w", err)
 	}
 	defer in.Close()
 
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-		return err
-	}
-	tmp := dst + ".part"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	before, err := in.Stat()
 	if err != nil {
-		return err
+		return "", "", 0, fmt.Errorf("filefetch: 读取源文件状态失败: %w", err)
 	}
-	n, err := io.Copy(out, in)
+	if err := os.MkdirAll(staging, 0755); err != nil {
+		return "", "", 0, err
+	}
+	tmp, err := os.CreateTemp(staging, "part-")
 	if err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
+		return "", "", 0, fmt.Errorf("filefetch: 创建临时文件失败: %w", err)
 	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	partPath = tmp.Name()
+
+	h := md5.New()
+	n, copyErr := io.Copy(io.MultiWriter(tmp, h), in)
+	closeErr := tmp.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(partPath)
+		if copyErr != nil {
+			return "", "", 0, fmt.Errorf("filefetch: 读取/写入物理文件失败: %w", copyErr)
+		}
+		return "", "", 0, fmt.Errorf("filefetch: 关闭临时文件失败: %w", closeErr)
+	}
+	after, err := in.Stat()
+	if err != nil {
+		_ = os.Remove(partPath)
+		return "", "", 0, fmt.Errorf("filefetch: 读取源文件状态失败: %w", err)
+	}
+	if before.Size() != after.Size() || n != after.Size() {
+		_ = os.Remove(partPath)
+		return "", "", 0, fmt.Errorf("filefetch: 源文件大小不稳定：读前 %d / 实际读取 %d / 读后 %d 字节（文件可能仍在落盘，稍后重试）", before.Size(), n, after.Size())
 	}
 	if expectedSize > 0 && n != expectedSize {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("filefetch: 复制大小校验失败：实际 %d 字节，声明 %d 字节（源文件可能在读取期间变化）", n, expectedSize)
+		_ = os.Remove(partPath)
+		return "", "", 0, fmt.Errorf("filefetch: 源文件大小校验失败：实际 %d 字节，声明 %d 字节（文件可能仍在落盘，稍后重试）", n, expectedSize)
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return partPath, hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 // LocalPath 计算某 FID 在 RTX 服务端的物理路径（{installDir}\Files\Common\{fid[:2]}\{fid}.dat）。

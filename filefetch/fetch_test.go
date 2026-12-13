@@ -1,11 +1,14 @@
 package filefetch
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/woeoio/rtx-sdk-server-go/install"
 	"github.com/woeoio/rtx-sdk-server-go/model"
@@ -237,11 +240,17 @@ func TestFetchRejectsSizeMismatch(t *testing.T) {
 		t.Fatalf("错误信息应指出大小校验失败，得到: %v", err)
 	}
 
-	// 失败不应留下任何落盘文件（MD5 名目录都不该产生，因为 MD5 阶段就拒绝了）
-	entries, _ := os.ReadDir(dest)
-	if len(entries) != 0 {
-		t.Fatalf("大小不符时不应落盘，dest 却有 %d 项", len(entries))
-	}
+	// 失败不应留下任何真正落盘的 .dat（MD5 阶段就拒绝了）。
+	// .staging 临时目录本身可能存在（streamToPart 创建），但里面应是空的。
+	filepath.Walk(dest, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && filepath.Ext(path) == ".dat" {
+			t.Errorf("大小不符时不应落盘 .dat，却有 %s", path)
+		}
+		if err == nil && !info.IsDir() && strings.HasPrefix(filepath.Base(path), "part-") {
+			t.Errorf("大小不符时不应残留临时文件 %s", path)
+		}
+		return nil
+	})
 
 	// 声明小于实际（模拟截断）同样拒绝
 	if _, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt", Size: 3}, ""); err == nil {
@@ -269,15 +278,111 @@ func TestFetchToRejectsSizeMismatch(t *testing.T) {
 	}
 }
 
-// TestFetchSizeZeroSkipsCheck 未声明大小（Size=0）时跳过校验，兼容旧调用方与无 size 信息的消息。
-func TestFetchSizeZeroSkipsCheck(t *testing.T) {
+// TestFetchSizeZeroStillChecksStability 未声明大小（Size=0，消息头常见）时，
+// 不再"跳过校验"——仍靠文件自身稳定性判定（读前/读后 stat + 实际字节数三者一致）。
+// 稳定文件应成功；这正是修复的盲区：最需要防空壳的小附件恰恰 size 常为 0。
+func TestFetchSizeZeroStillChecksStability(t *testing.T) {
 	installDir := t.TempDir()
 	setupSource(t, installDir)
-	f, err := New(Config{InstallDir: installDir, DestDir: t.TempDir()})
+	dest := t.TempDir()
+	f, err := New(Config{InstallDir: installDir, DestDir: dest})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt"}, ""); err != nil {
-		t.Fatalf("Size=0 应跳过大小校验，得到: %v", err)
+	res, err := f.Fetch(model.Attachment{FID: testFID, Name: "hello.txt"}, "")
+	if err != nil {
+		t.Fatalf("Size=0 且文件稳定时应成功，得到: %v", err)
+	}
+	data, _ := os.ReadFile(res.LocalPath)
+	if string(data) != "hello" {
+		t.Fatalf("Size=0 落盘内容不符: %q", data)
 	}
 }
+
+// TestFileMD5SizedDetectsGrowingFile 读到一半仍在增长的文件必须被拒绝——
+// 这是 size=0 消息头场景下唯一能识别"写入中"的依据。用 goroutine 边追加边读制造竞态。
+func TestFileMD5SizedDetectsGrowingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "growing.dat")
+	// 预置一块内容，随后在读取期间持续追加。
+	if err := os.WriteFile(path, bytes.Repeat([]byte("x"), 1<<20), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0644)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_, _ = f.Write(bytes.Repeat([]byte("y"), 64<<10))
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	// 多次尝试：只要有一次被稳定性判定拒绝即证明保护生效（读得足够快时可能恰好稳定）。
+	caught := false
+	staging := filepath.Join(t.TempDir(), stagingDir)
+	for i := 0; i < 20; i++ {
+		part, _, _, err := streamToPart(path, staging, 0)
+		if err != nil {
+			_ = os.Remove(part)
+			caught = true
+			break
+		}
+		_ = os.Remove(part)
+	}
+	close(stop)
+	wg.Wait()
+	if !caught {
+		t.Fatal("文件在读取期间持续增长，稳定性判定却从未拒绝")
+	}
+}
+
+// TestCleanupStagingOnNew 启动期清理崩溃残留的临时文件（.staging/part-* 与旧版 *.dat.part）。
+func TestCleanupStagingOnNew(t *testing.T) {
+	installDir := t.TempDir()
+	setupSource(t, installDir)
+	dest := t.TempDir()
+	staging := filepath.Join(dest, stagingDir)
+	if err := os.MkdirAll(staging, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// 造两类残留。
+	if err := os.WriteFile(filepath.Join(staging, "part-stale1"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	shard := filepath.Join(dest, "aa", "bb")
+	if err := os.MkdirAll(shard, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shard, "deadbeef.dat.part"), []byte("y"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// 正常文件不应被清掉。
+	normal := filepath.Join(shard, "keep.dat")
+	if err := os.WriteFile(normal, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := New(Config{InstallDir: installDir, DestDir: dest}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(staging, "part-stale1")); !os.IsNotExist(err) {
+		t.Fatalf(".staging/part-* 未清理: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(shard, "deadbeef.dat.part")); !os.IsNotExist(err) {
+		t.Fatalf("旧版 .dat.part 未清理: %v", err)
+	}
+	if _, err := os.Stat(normal); err != nil {
+		t.Fatalf("正常 .dat 被误删: %v", err)
+	}
+}
+
