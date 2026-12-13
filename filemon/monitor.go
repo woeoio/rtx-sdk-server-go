@@ -4,6 +4,7 @@ package filemon
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -27,6 +28,17 @@ import (
 // DownloadFile 只能拿到 0 字节空壳。主通道仍可用 filefetch 物理复制。
 type OnUploaded func(f *model.UploadedFile) (download bool)
 
+// DebugLog 可选诊断钩子：非 nil 时在 OnFileUploaded 同步回调里打印原始参数
+// VType / 回写结果，用于排查 pbDownload out 参数是否被事件源正确传递。
+// 仅用于 spike/排障，生产不设置即零开销。
+var DebugLog func(format string, args ...any)
+
+func debugf(format string, args ...any) {
+	if DebugLog != nil {
+		DebugLog(format, args...)
+	}
+}
+
 // OnDownloadComplete / OnDownloadFailed 对应 SDK 的下载事件。
 type OnDownloadComplete func()
 type OnDownloadFailed func(iCode int64)
@@ -46,10 +58,37 @@ type Monitor interface {
 	Close() error
 }
 
+// Config 是文件监控对象的独立连接配置。
+//
+// 关键（2026-12-13 实测纠正）：OnFileUploaded 事件由 RTX **8003 文件服务端口**投递，
+// 不是 AppServer 的 8006（8006 只收 APPMSG 消息）。官方 VB6 示例 FileTranferMonitor.frm
+// 第 109 行 txtFileSvrPort 默认 8003、第 173-175 行把 ServerIP/ServerPort 设到监控对象上。
+// 监控对象的 ServerPort 与 Session.ServerPort 相互独立，必须显式设置。
+type Config struct {
+	ServerIP   string // 默认 127.0.0.1
+	ServerPort int    // 默认 8003（文件服务端口；<=0 时取默认）
+}
+
+const (
+	defaultServerIP   = "127.0.0.1"
+	defaultServerPort = 8003
+)
+
+func (c Config) withDefaults() Config {
+	if c.ServerIP == "" {
+		c.ServerIP = defaultServerIP
+	}
+	if c.ServerPort <= 0 {
+		c.ServerPort = defaultServerPort
+	}
+	return c
+}
+
 type monitor struct {
 	s    core.Session
 	disp *ole.IDispatch
 	conn *sink.Conn
+	cfg  Config
 
 	mu       sync.RWMutex
 	uploaded OnUploaded
@@ -57,15 +96,21 @@ type monitor struct {
 	failed   OnDownloadFailed
 }
 
-func New(s core.Session) (Monitor, error) {
+// New 创建文件监控对象。可选传入 Config 覆盖连接地址；不传时用 127.0.0.1:8003。
+func New(s core.Session, cfg ...Config) (Monitor, error) {
 	if s == nil {
 		return nil, core.ConfigError("filemon.New: Session 不能为空")
 	}
+	var c Config
+	if len(cfg) > 0 {
+		c = cfg[0]
+	}
+	c = c.withDefaults()
 	d, err := core.CreateFromRoot(s, "CreateAPIFileMonitorObj")
 	if err != nil {
 		return nil, err
 	}
-	m := &monitor{s: s, disp: d}
+	m := &monitor{s: s, disp: d, cfg: c}
 	if err := m.subscribe(); err != nil {
 		_ = core.ReleaseDispatch(s, d)
 		return nil, err
@@ -169,7 +214,13 @@ func (m *monitor) onUploadedSync(_ context.Context, e *sink.SyncEvent) error {
 	// OnFileUploaded(bstrUploadFileInfo, [out] pbDownload)：pbDownload 是自然序
 	// 第 1 个（第二个）参数。回写 True 保留；回写失败不阻断业务通知（宁可业务
 	// 自己 filefetch，也不要因为回写异常丢掉事件）。
-	e.SetOutBool(1, true)
+	if DebugLog != nil {
+		for i, a := range e.Args {
+			debugf("[out-diag] arg[%d] VType=0x%04X value=%v", i, a.VType, a.Value)
+		}
+	}
+	wrote := e.SetOutBool(1, true)
+	debugf("[out-diag] SetOutBool(1,true)=%v cArgs=%d", wrote, len(e.Args))
 
 	m.mu.RLock()
 	cb := m.uploaded
@@ -199,6 +250,14 @@ func (m *monitor) OnDownloadFailed(cb OnDownloadFailed) {
 }
 
 func (m *monitor) StartMonitor() error {
+	// 官方顺序：先设 ServerIP/ServerPort 到监控对象，再 StartFileMonitor。
+	// VB6 示例把 ServerPort 作为字符串写（txtFileSvrPort.Text），这里同样用 PutText。
+	if err := core.PutText(m.s, m.disp, "ServerIP", m.cfg.ServerIP); err != nil {
+		return core.DescribeErr("filemon.ServerIP", err)
+	}
+	if err := core.PutText(m.s, m.disp, "ServerPort", strconv.Itoa(m.cfg.ServerPort)); err != nil {
+		return core.DescribeErr("filemon.ServerPort", err)
+	}
 	return core.Invoke(m.s, m.disp, "StartFileMonitor")
 }
 

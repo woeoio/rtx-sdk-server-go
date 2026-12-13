@@ -58,6 +58,10 @@ type Config struct {
 	Sender  string
 	MsgType string
 
+	// FileMonitorPort 文件监控对象（OnFileUploaded 事件）的端口，默认 8003。
+	// 与 Session.ServerPort（AppServer 8006）独立：事件由 8003 文件服务端口投递。
+	FileMonitorPort int
+
 	// 完整消息事件（App.OnMessageOnce，见 aggregate 包）的聚合参数，可选：
 	// AggregateQuietPeriod 静默窗口默认 200ms；FlushOnNewKey 默认 false；MaxReceivers 默认不限。
 	AggregateQuietPeriod   time.Duration
@@ -301,7 +305,8 @@ func (c *Client) FileMonitor() (filemon.Monitor, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.monObj == nil {
-		v, err := filemon.New(c.session)
+		// 文件监控对象走独立的 8003 文件服务端口（默认），可用 Config.FileMonitorPort 覆盖。
+		v, err := filemon.New(c.session, filemon.Config{ServerPort: c.cfg.FileMonitorPort})
 		if err != nil {
 			return nil, err
 		}

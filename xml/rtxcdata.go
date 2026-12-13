@@ -98,7 +98,16 @@ func ParseUploadFileInfo(raw string) (*model.UploadedFile, error) {
 	}
 	var doc uploadedFileDocument
 	if err := stdxml.Unmarshal([]byte(trimmed), &doc); err != nil {
-		return nil, fmt.Errorf("xml: 解析 UploadFileInfo 失败: %w", err)
+		// 容错（2026-12-13 真机）：RTX 生成的 FileKey 常含未转义的 < 和 "，
+		// 例如 FileKey="><4a#t|,6zHN$hk"、FileKey="<vM"'mgHXxOAHK<"，
+		// encoding/xml 报 "unescaped < inside quoted string" 直接失败，导致
+		// OnFileUploaded 事件被丢弃、DownloadFile 无从触发。改用按属性名顺序的
+		// 自定义提取器（参照官方 VB6 示例 SubStr(xml,"FileKey=""",""" FileName")）。
+		attrs, ok := parseUploadAttrsLoose(trimmed)
+		if !ok {
+			return nil, fmt.Errorf("xml: 解析 UploadFileInfo 失败: %w", err)
+		}
+		doc = attrs
 	}
 	if doc.XMLName.Local != "" && doc.XMLName.Local != "UploadFileInfo" {
 		return nil, fmt.Errorf("xml: 根节点是 %q，期望 UploadFileInfo", doc.XMLName.Local)
@@ -162,6 +171,65 @@ type uploadedFileDocument struct {
 	FileUploadTime string      `xml:"FileUploadTime,attr"`
 	FileSender     string      `xml:"FileSender,attr"`
 	FileReceivers  string      `xml:"FileReceivers,attr"`
+}
+
+// uploadAttrOrder 是 RTX OnFileUploaded 的 UploadFileInfo 属性固定顺序。
+// 容错解析依赖这个顺序：某属性的值里可能含未转义的 " 和 <，只有靠
+// “下一个属性名的起始标记” 才能确定该值真正的结束位置。
+var uploadAttrOrder = []string{
+	"FileID", "FileKey", "FileName", "FileSize",
+	"FileUploadTime", "FileSender", "FileReceivers",
+}
+
+// parseUploadAttrsLoose 在标准 XML 解析失败时兜底，按属性顺序逐个提取。
+//
+// 与正则 `([A-Za-z_]+)="([^"]*)"` 不同：FileKey 真机值含裸 "（如 <vM"'mgHXxOAHK<），
+// 简单正则会把它截断成 <vM。这里对每个属性用 “Name=" 定位起点、用下一个属性的
+// ` "NextName="` 作为唯一终止标记（最后一个属性用 `" />` / `"/>`），因此值内即使
+// 出现裸 " / < / > / | 等字符也能完整保留。参照官方 VB6 示例
+// ToolsStr.SubStr(xml, "FileKey=""", """ FileName")。
+func parseUploadAttrsLoose(trimmed string) (uploadedFileDocument, bool) {
+	var d uploadedFileDocument
+	if !strings.Contains(trimmed, "UploadFileInfo") {
+		return d, false
+	}
+	values := make(map[string]string, len(uploadAttrOrder))
+	for i, name := range uploadAttrOrder {
+		startMark := name + `="`
+		pos := strings.Index(trimmed, startMark)
+		if pos < 0 {
+			// FileUploadTime/FileSender/FileReceivers 允许缺省，前面 4 个必须有。
+			if i >= 4 {
+				continue
+			}
+			return d, false
+		}
+		start := pos + len(startMark)
+		end := len(trimmed)
+		if i+1 < len(uploadAttrOrder) {
+			nextMark := `" ` + uploadAttrOrder[i+1] + `="`
+			if np := strings.Index(trimmed[start:], nextMark); np >= 0 {
+				end = start + np // 保留结束引号给下一个属性，值到 nextMark 的引号前
+			}
+		} else {
+			// 最后一个属性：终止于 "/>" 或 ">" 前的引号。
+			if np := strings.Index(trimmed[start:], `"`); np >= 0 {
+				end = start + np
+			}
+		}
+		values[name] = trimmed[start:end]
+	}
+	d.FileID = values["FileID"]
+	d.FileKey = values["FileKey"]
+	d.FileName = values["FileName"]
+	d.FileSize = values["FileSize"]
+	d.FileUploadTime = values["FileUploadTime"]
+	d.FileSender = values["FileSender"]
+	d.FileReceivers = values["FileReceivers"]
+	if d.FileID == "" {
+		return d, false
+	}
+	return d, true
 }
 
 var (
