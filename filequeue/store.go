@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 	local_path     TEXT NOT NULL DEFAULT '',
 	md5            TEXT NOT NULL DEFAULT '',
 	existed_on_disk INTEGER NOT NULL DEFAULT 0,
+	review_count   INTEGER NOT NULL DEFAULT 0,
 	created_at     INTEGER NOT NULL,
 	updated_at     INTEGER NOT NULL
 );
@@ -59,6 +61,13 @@ CREATE INDEX IF NOT EXISTS idx_tasks_notify ON tasks(status, notified);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("filequeue: 建表失败: %w", err)
+	}
+	// 旧库迁移：review_count 列是后加的（failed 低频复核），老任务库没有。
+	// SQLite 的 "duplicate column name" 是可预期的幂等错误，忽略之。
+	if _, err := s.db.Exec(`ALTER TABLE tasks ADD COLUMN review_count INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if !strings.Contains(err.Error(), "duplicate column") {
+			return fmt.Errorf("filequeue: 迁移 review_count 列失败: %w", err)
+		}
 	}
 	return nil
 }
@@ -176,9 +185,10 @@ func (s *store) markNotified(id int64, now int64) error {
 }
 
 // pendingNotify 取出所有已完成但回调未送达的任务（崩溃重放用）。
+// 带出 name/size：重放的 Result 也要自包含元数据，消费层回写 files.db 不依赖内存。
 func (s *store) pendingNotify() ([]taskRow, error) {
 	const q = `
-SELECT id, fid, local_path, md5, existed_on_disk
+SELECT id, fid, name, size, local_path, md5, existed_on_disk
 FROM tasks
 WHERE status = 'done' AND notified = 0
 ORDER BY id`
@@ -191,7 +201,7 @@ ORDER BY id`
 	for rows.Next() {
 		var t taskRow
 		var existed int
-		if err := rows.Scan(&t.ID, &t.FID, &t.LocalPath, &t.MD5, &existed); err != nil {
+		if err := rows.Scan(&t.ID, &t.FID, &t.Name, &t.Size, &t.LocalPath, &t.MD5, &existed); err != nil {
 			return nil, err
 		}
 		t.Existed = existed != 0
@@ -253,6 +263,22 @@ func (s *store) retryFailed(id, now int64) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// requeueForReview 把满足条件的 failed 任务重新置为 pending，供低频复核使用。
+// 条件：状态 failed + 创建时间未超过 maxAge + 复核次数未达上限。
+// attempts 归零让任务重新走完整退避序列；review_count+1 记录本轮复核，防止无限循环。
+// 返回本次重新入队的数量。
+func (s *store) requeueForReview(now int64, maxAgeSec int64, maxCount int, leaseUntil int64) (int64, error) {
+	const q = `
+UPDATE tasks
+SET status = ?, attempts = 0, lease_until = ?, review_count = review_count + 1, updated_at = ?
+WHERE status = ? AND created_at > ? AND review_count < ?`
+	res, err := s.db.Exec(q, StatusPending, leaseUntil, now, StatusFailed, now-maxAgeSec, maxCount)
+	if err != nil {
+		return 0, fmt.Errorf("filequeue: failed 复核重新入队失败: %w", err)
+	}
+	return res.RowsAffected()
 }
 
 func boolToInt(b bool) int {

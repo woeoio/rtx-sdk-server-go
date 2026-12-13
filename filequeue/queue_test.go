@@ -121,6 +121,10 @@ func TestRunProcessesAndNotifies(t *testing.T) {
 			if r.FID == "" || r.MD5 != fetcher.md5For {
 				t.Fatalf("结果字段异常: %+v", r)
 			}
+			// P0-1 回归：回调须带回 task 持久化的附件元数据，消费层据此回写 files.db。
+			if r.Name != "x.dat" || r.Size != 1 {
+				t.Fatalf("回调未带回 Name/Size: %+v", r)
+			}
 			seen[r.FID] = true
 		case <-deadline:
 			t.Fatalf("超时，仅收到 %d 个回调", len(seen))
@@ -286,7 +290,7 @@ func TestReplayUndeliveredNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Unix()
-	_, _ = s.enqueue(Task{FID: "DONE-1"}, now)
+	_, _ = s.enqueue(Task{FID: "DONE-1", Name: "replay.pdf", Size: 77}, now)
 	// 模拟"文件已取、回调未送达"的崩溃现场。
 	if err := s.markDone(1, Result{FID: "DONE-1", LocalPath: "/tmp/x.dat", MD5: "z"}, now); err != nil {
 		t.Fatal(err)
@@ -310,8 +314,9 @@ func TestReplayUndeliveredNotification(t *testing.T) {
 
 	select {
 	case r := <-replayed:
-		if r.FID != "DONE-1" || r.MD5 != "z" {
-			t.Fatalf("重放结果不符: %+v", r)
+		// P0-1 回归：崩溃重放路径也要带出 task 持久化的 Name/Size。
+		if r.FID != "DONE-1" || r.MD5 != "z" || r.Name != "replay.pdf" || r.Size != 77 {
+			t.Fatalf("重放结果不符（含 Name/Size）: %+v", r)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("未重放完成回调")

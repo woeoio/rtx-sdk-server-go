@@ -90,9 +90,58 @@ func (q *Queue) Run(ctx context.Context) error {
 		q.wg.Add(1)
 		go q.worker(ctx)
 	}
+	// failed 低频复核协程：默认每小时把符合条件（未超龄、未超次数）的 failed
+	// 任务重新入队，覆盖"文件晚于退避窗口才落盘"的场景。ReviewFailedEvery<0 关闭。
+	q.mu.RLock()
+	reviewEvery := q.opts.ReviewFailedEvery
+	q.mu.RUnlock()
+	if reviewEvery > 0 {
+		q.wg.Add(1)
+		go q.reviewLoop(ctx, reviewEvery)
+	}
 	<-ctx.Done()
 	q.wg.Wait()
 	return nil
+}
+
+// reviewLoop 定时调用 ReviewFailedNow，随 ctx 退出。
+func (q *Queue) reviewLoop(ctx context.Context, every time.Duration) {
+	defer q.wg.Done()
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if n, err := q.ReviewFailedNow(); err != nil {
+				q.logf("filequeue: failed 复核失败: %v", err)
+			} else if n > 0 {
+				q.logf("filequeue: failed 复核重新入队 %d 条", n)
+			}
+		}
+	}
+}
+
+// ReviewFailedNow 立即执行一次 failed 复核（导出供管理页手动触发与单测）。
+// 返回重新入队数量。参数来自 Options 的 ReviewFailedMaxAge/MaxCount。
+func (q *Queue) ReviewFailedNow() (int64, error) {
+	q.mu.RLock()
+	closed := q.closed
+	maxAge := q.opts.ReviewFailedMaxAge
+	maxCount := q.opts.ReviewFailedMaxCount
+	q.mu.RUnlock()
+	if closed {
+		return 0, errors.New("filequeue: Queue 已关闭")
+	}
+	if maxAge <= 0 {
+		maxAge = 24 * time.Hour
+	}
+	if maxCount <= 0 {
+		maxCount = 24
+	}
+	now := time.Now().Unix()
+	return q.store.requeueForReview(now, int64(maxAge.Seconds()), maxCount, now)
 }
 
 // worker 循环领取并处理任务，直到 ctx 取消。
@@ -152,7 +201,7 @@ func (q *Queue) process(ctx context.Context, t *taskRow) {
 		return
 	}
 
-	r := Result{FID: fr.FID, LocalPath: fr.LocalPath, MD5: fr.MD5, ExistedOnDisk: fr.ExistedOnDisk}
+	r := Result{FID: fr.FID, Name: t.Name, Size: t.Size, LocalPath: fr.LocalPath, MD5: fr.MD5, ExistedOnDisk: fr.ExistedOnDisk}
 	if dbErr := q.store.markDone(t.ID, r, now.Unix()); dbErr != nil {
 		q.logf("filequeue: 标记完成失败 fid=%s: %v", t.FID, dbErr)
 		return
@@ -190,6 +239,8 @@ func (q *Queue) replayNotifications() error {
 	for _, t := range rows {
 		q.deliver(t.ID, Result{
 			FID:           t.FID,
+			Name:          t.Name,
+			Size:          t.Size,
 			LocalPath:     t.LocalPath,
 			MD5:           t.MD5,
 			ExistedOnDisk: t.Existed,
@@ -248,7 +299,7 @@ func (q *Queue) RetryNow(id int64) (Result, error) {
 		}
 		return Result{}, err
 	}
-	r := Result{FID: fr.FID, LocalPath: fr.LocalPath, MD5: fr.MD5, ExistedOnDisk: fr.ExistedOnDisk}
+	r := Result{FID: fr.FID, Name: t.Name, Size: t.Size, LocalPath: fr.LocalPath, MD5: fr.MD5, ExistedOnDisk: fr.ExistedOnDisk}
 	if dbErr := q.store.markDone(t.ID, r, now); dbErr != nil {
 		return Result{}, dbErr
 	}

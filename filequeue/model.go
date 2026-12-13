@@ -24,10 +24,16 @@ type Task struct {
 	Size int64  // FileSize，落盘前弱校验
 }
 
-// Result 是任务成功的产出，字段与 filefetch.Result 一一对应。
+// Result 是任务成功的产出。核心字段与 filefetch.Result 对应，
+// 另带任务的 Name/Size（入队时消费层填的附件元数据，task 行里本就持久化）。
 // FID 回显输入，供消费层按 FID 批量回写，链路自包含（见 docs/04 §6.2）。
+//
+// Name/Size 随 Result 透传，让消费层回写 files.db 时无需自建 fid→元数据内存映射：
+// 服务重启后内存清空，但只要任务已入队（task 行带 Name/Size），完成回调仍自包含。
 type Result struct {
 	FID           string
+	Name          string // 原始文件名，来源 task.Name
+	Size          int64  // FileSize，来源 task.Size
 	LocalPath     string
 	MD5           string
 	ExistedOnDisk bool
@@ -44,16 +50,26 @@ type Options struct {
 	// 非空时优先使用（可表达"前几次快、最后一次拉长"的分布），长度不足时最后一次复用；
 	// 为空则回退旧的指数退避 RetryBase*2^(n-1)（向后兼容）。
 	RetryDelays []time.Duration
+
+	// failed 终态低频复核：文件若晚于退避总窗口（约 30min）才落盘，用尽次数后会永久 failed。
+	// 复核让 failed 任务按低频重新入队，带"最大年龄 + 最大次数"双上限防止无限重试。
+	// ReviewFailedEvery=0 关闭复核；默认 1h / 24h / 24 次（最多复核一整天）。
+	ReviewFailedEvery time.Duration
+	ReviewFailedMaxAge time.Duration
+	ReviewFailedMaxCount int
 }
 
 // DefaultOptions 返回带默认值的配置。
 func DefaultOptions() Options {
 	return Options{
-		Workers:     4,
-		PollEvery:   200 * time.Millisecond,
-		LeaseTTL:    5 * time.Minute,
-		MaxAttempts: 3,
-		RetryBase:   time.Second,
+		Workers:              4,
+		PollEvery:            200 * time.Millisecond,
+		LeaseTTL:             5 * time.Minute,
+		MaxAttempts:          3,
+		RetryBase:            time.Second,
+		ReviewFailedEvery:    time.Hour,
+		ReviewFailedMaxAge:   24 * time.Hour,
+		ReviewFailedMaxCount: 24,
 	}
 }
 
@@ -76,6 +92,18 @@ func (o Options) withDefaults() Options {
 	}
 	if len(o.RetryDelays) > 0 {
 		d.RetryDelays = o.RetryDelays
+	}
+	// 复核参数：ReviewFailedEvery < 0 表示显式关闭（保留负值）；>0 覆盖默认；==0 取默认。
+	if o.ReviewFailedEvery < 0 {
+		d.ReviewFailedEvery = o.ReviewFailedEvery
+	} else if o.ReviewFailedEvery > 0 {
+		d.ReviewFailedEvery = o.ReviewFailedEvery
+	}
+	if o.ReviewFailedMaxAge > 0 {
+		d.ReviewFailedMaxAge = o.ReviewFailedMaxAge
+	}
+	if o.ReviewFailedMaxCount > 0 {
+		d.ReviewFailedMaxCount = o.ReviewFailedMaxCount
 	}
 	return d
 }
